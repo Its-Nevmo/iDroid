@@ -901,6 +901,30 @@ index 7477f8adb5dc1dd6134519657285bd5543786e80..6de7cf8ff2e6dbe34f58860ca74472a3
  libc.workspace = true
  
  # On Windows the OS services are this crate's own (`os/windows.rs`): threads, clocks, and the
+diff --git a/crates/reims-vgpu-vulkan/build.rs b/crates/reims-vgpu-vulkan/build.rs
+index 9ea16b9d2fb80b856049b9919a3f3d7295e0eb3b..a79a776236a7271697ee352d962cb1ecbf7bf289 100644
+--- a/crates/reims-vgpu-vulkan/build.rs
++++ b/crates/reims-vgpu-vulkan/build.rs
+@@ -62,8 +62,8 @@
+ //! then copies every portable file ([`Step::portable`]) and the record into `<dir>`. Every build
+ //! writes the record of this tree's sources into `$OUT_DIR/metallibs.toml` too, which a test
+ //! holds `metallibs/`'s equal to (`gpu::shaders`), so a source changed without its metallib fails
+-//! `cargo xtask check` on a Mac. The record names no Xcode, so a Mac always compiles its own with
+-//! its Xcode, and ignores `RVG_METALLIB_DIR`, with a warning.
++//! `cargo xtask check` on a Mac. The record names no Xcode, so a Mac compiles its own with Xcode unless
++//! cross-compiling for Android with an explicit `RVG_METALLIB_DIR`.
+ 
+ use std::collections::BTreeMap;
+ use std::path::{Path, PathBuf};
+@@ -239,7 +239,7 @@ fn main() -> Result<(), String> {
+     }
+     write_record(&steps, &out.join(RECORD))?;
+     let dir = std::env::var_os("RVG_METALLIB_DIR");
+-    if !cfg!(target_os = "macos") {
++    if !cfg!(target_os = "macos") || (dir.is_some() && var("CARGO_CFG_TARGET_OS")? == "android") {
+         let dir = dir.map_or_else(|| manifest.join(COMMITTED), PathBuf::from);
+         return copy_checked(&steps, &dir, &out);
+     }
 diff --git a/crates/reims-vgpu-vulkan/src/answer.rs b/crates/reims-vgpu-vulkan/src/answer.rs
 index 533176a3e81c79c492aae1baf44d66deb1f80309..bedce006e928deabdff22b3f6691574c50318a35 100644
 --- a/crates/reims-vgpu-vulkan/src/answer.rs
@@ -1819,6 +1843,29 @@ index 07e0599adbf9df4691d9915e3c820556a5904f78..43791541588e4808cc7fb0942771ca7f
      crate::os::learn_dma_buf_granule(device.dma_buf_granule());
      let present_fences =
          fences.is_some_and(|name| (device.extensions().iter()).any(|n| n.as_c_str() == name));
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs b/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs
+index df0cd48f8f85b1850c40ee9c0bd6e5496b201435..8dbf4f38c4fa9f1a4b00f292a506cf1cc4ab9e5b 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs
+@@ -297,6 +297,18 @@ pub fn of_descriptor(
+     let mut d = rt::RenderPipelineDescriptor::new(rt::StageSource::Function(vertex));
+     d.fragment = fragment;
+     fields(&mut d, desc).map_err(refused)?;
++    // O1 cannot blend R32 float path coverage. Keep the last coverage value
++    // at overlapping edges so QuartzCore can still build the path pipeline.
++    if cfg!(target_os = "android")
++        && desc.fragment.is_some_and(|f| f.name().starts_with("path_") && f.name().ends_with("_lph"))
++        && std::env::var("IDROID_MALI_PARTIAL").as_deref() == Ok("1")
++    {
++        if let Some(a) = &mut d.color_attachments[2] {
++            if a.pixel_format == rt::PixelFormat::R32Float {
++                a.blending_enabled = false;
++            }
++        }
++    }
+     let mut formats = [0; 8];
+     for (index, c) in &desc.colors {
+         let slot = usize::try_from(*index).ok();
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/stage.rs b/crates/reims-vgpu-vulkan/src/rt_platform/stage.rs
 index c6f580b38d4c59dc0276d7805a0e8ccd854a147f..50ee1e64a812894fdd8c619f484e8c773c6dc34e 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/stage.rs

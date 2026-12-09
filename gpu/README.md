@@ -47,14 +47,26 @@ Work on them there; `scripts/gpu-sources.sh save` writes the changes back to
 Besides what the top-level README lists:
 
 - a device whose Vulkan driver metal2vulkan's runtime accepts (it checks a floor of
-  features as it starts). Tested on one phone: Adreno 840 (Qualcomm's driver, Vulkan
-  1.4.295), Android 16;
+  features as it starts). The original target is Adreno 840 (Qualcomm's driver, Vulkan
+  1.4.295) on Android 16. The Xiaomi 15S Pro has an experimental path described below.
 - [rustup](https://rustup.rs). The reims-vgpu working copy names its toolchain (a dated
   nightly, installed on first use); that toolchain needs the Android target:
   `rustup target add aarch64-linux-android` run inside `work/src/reims-vgpu`.
 
 The build needs no firmware: the private IOGPU framework the bundle links against is
 `gpu/bundle/compat/IOGPU.framework/IOGPU.tbd`, a stub naming the one class it takes.
+
+## Xiaomi 15S Pro (Xring O1)
+
+On `dijun` with SoC model `O1`, the app sets `IDROID_MALI_PARTIAL=1` for both the
+probe and the GPU host. On the proprietary Mali-G925 driver without
+`VK_EXT_robustness2`, the runtime leaves unused descriptor slots unbound. Shaders
+that dynamically access a null texture still need hardware support. The guest runs
+at 60 Hz with Core Animation luma boost and backdrop compute disabled. For `fixed_frag_lph` passes without
+attachment feedback, the translator approximates destination alpha as opaque.
+Translucent effects can look different. For QuartzCore's `path_*_lph` shaders,
+attachment 2 keeps the last R32Float coverage value because this driver cannot
+blend it. Overlapping path edges can render differently.
 
 ## In the app
 

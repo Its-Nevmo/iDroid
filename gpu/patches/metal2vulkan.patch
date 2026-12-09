@@ -1,3 +1,183 @@
+diff --git a/crates/metal2vulkan-runtime/src/arrays.rs b/crates/metal2vulkan-runtime/src/arrays.rs
+index b23a0e640c875ff7914dfe6d0874d691b7986fc5..8c888d9ad206ed0378e0cf2eed7abdd821c65862 100644
+--- a/crates/metal2vulkan-runtime/src/arrays.rs
++++ b/crates/metal2vulkan-runtime/src/arrays.rs
+@@ -335,6 +335,9 @@ impl Grants {
+ 
+ /// Set 1, its layouts, its default samplers, and the grants of its indices.
+ pub(crate) struct Arrays {
++    // Without nullDescriptor only live views may be written. Unused elements
++    // of our PARTIALLY_BOUND arrays must remain dynamically unreferenced.
++    pub(crate) nulls: bool,
+     /// Set 0's layout: empty, or, on a device that binds a kernel's buffer arguments
+     /// ([`buffer_bindings`]), the kernel's storage buffers.
+     first: vk::DescriptorSetLayout,
+@@ -376,17 +379,18 @@ impl Arrays {
+     ///
+     /// # Safety
+     ///
+-    /// `device` is live and was made with the floor's features, `nullDescriptor` and the
++    /// `device` is live and was made with the floor's features, including the
+     /// update-after-bind features among them, and with `planes` its limits hold the second-plane
+     /// array beside set 1's.
+     pub(crate) unsafe fn new(
+         device: &ash::Device,
+         counters: &Counters,
+         (buffers, planes, inputs): (bool, bool, bool),
++        nulls: bool,
+     ) -> Result<Arrays, Error> {
+         let mut made = Made::default();
+         // SAFETY: the caller's contract; what was made is destroyed where a later step fails.
+-        let arrays = unsafe { made.make(device, counters, (buffers, planes, inputs)) };
++        let arrays = unsafe { made.make(device, counters, (buffers, planes, inputs), nulls) };
+         if arrays.is_err() {
+             // SAFETY: nothing else holds what was made.
+             unsafe { made.destroy(device, counters) };
+@@ -459,7 +463,7 @@ impl Arrays {
+             return Ok(Some(set));
+         }
+         // SAFETY: the caller's contract; the layout is the device's.
+-        let (pool, set) = unsafe { make_plane_set(device, layout) }?;
++        let (pool, set) = unsafe { make_plane_set(device, self.nulls, layout) }?;
+         counters.rise(Gauge::SecondPlaneSets);
+         *planes = Some((pool, set));
+         Ok(Some(set))
+@@ -628,7 +632,23 @@ impl Arrays {
+         // SAFETY: the caller's contract; the bindings are update-after-bind and
+         // update-unused-while-pending, so elements of other owners may be written meanwhile, and
+         // a null buffer view is a null descriptor under `nullDescriptor`.
+-        unsafe { device.update_descriptor_sets(&writes, &[]) };
++        unsafe { self.update_pair(device, &writes, views.map(|v| v != vk::BufferView::null())) };
++    }
++
++    unsafe fn update_pair(
++        &self,
++        device: &ash::Device,
++        writes: &[vk::WriteDescriptorSet<'_>],
++        live: [bool; 2],
++    ) {
++        let range = match (self.nulls || live[0], self.nulls || live[1]) {
++            (true, true) => 0..writes.len(),
++            (true, false) => 0..1,
++            (false, true) => 1..writes.len(),
++            (false, false) => return,
++        };
++        // SAFETY: the caller owns these slots and every written view is live or a supported null.
++        unsafe { device.update_descriptor_sets(&writes[range], &[]) };
+     }
+ 
+     /// Whether the texture of `owner` still owns `index`: the elements there are its own, not a
+@@ -697,6 +717,9 @@ impl Arrays {
+     ///
+     /// The grants' lock is held by a placement or a vacating of the index.
+     unsafe fn null_plane(&self, device: &ash::Device, index: u32) {
++        if !self.nulls {
++            return;
++        }
+         if let Some(set) = self.plane_set() {
+             // SAFETY: the caller's contract; the set is the device's.
+             unsafe { write_plane(device, set, index, NULL_PLANE) };
+@@ -755,7 +778,16 @@ impl Arrays {
+         // SAFETY: the caller's contract; the bindings are update-after-bind and
+         // update-unused-while-pending, so elements of other owners may be written meanwhile, and
+         // a null image view is a null descriptor under `nullDescriptor`.
+-        unsafe { device.update_descriptor_sets(&writes[..count], &[]) };
++        unsafe {
++            self.update_pair(
++                device,
++                &writes[..count],
++                [
++                    view != vk::ImageView::null(),
++                    storage[0].image_view != vk::ImageView::null(),
++                ],
++            )
++        };
+     }
+ 
+     /// Writes texture `index`'s second element, the sampled-texture array's at `index` plus
+@@ -765,6 +797,9 @@ impl Arrays {
+     ///
+     /// As [`Arrays::write_texture`]'s, the grants' lock held for the index's owner.
+     unsafe fn write_second(&self, device: &ash::Device, index: u32, (view, layout): Sampled) {
++        if !self.nulls && view == vk::ImageView::null() {
++            return;
++        }
+         let second = [vk::DescriptorImageInfo::default()
+             .image_view(view)
+             .image_layout(layout)];
+@@ -982,7 +1017,9 @@ impl Arrays {
+         let null = [vk::ImageView::null(); LEVEL_RUN as usize];
+         // SAFETY: the caller's contract; the lock is held, so no texture is placed at the run
+         // before its elements are null.
+-        unsafe { self.write_storage(device, first, &null) };
++        if self.nulls {
++            unsafe { self.write_storage(device, first, &null) };
++        }
+         grants.runs.push(first);
+         counters.fall(Gauge::LevelElements);
+     }
+@@ -1119,6 +1156,7 @@ impl Made {
+         device: &ash::Device,
+         counters: &Counters,
+         (buffers, planes, inputs): (bool, bool, bool),
++        nulls: bool,
+     ) -> Result<Arrays, Error> {
+         let bindings = buffer_bindings();
+         let first = vk::DescriptorSetLayoutCreateInfo::default().bindings(if buffers {
+@@ -1247,8 +1285,9 @@ impl Made {
+         let compare = default(true)?;
+         self.compare = Some(compare);
+         // SAFETY: the set is the device's and no command buffer uses it yet.
+-        unsafe { fill(device, set, plain, compare) };
++        unsafe { fill(device, set, plain, compare, nulls) };
+         Ok(Arrays {
++            nulls,
+             first,
+             layout,
+             pool,
+@@ -1414,6 +1453,7 @@ pub(crate) fn with_inputs_layout<R>(f: impl FnOnce(&vk::DescriptorSetLayoutCreat
+ /// `layout` is `device`'s set 2 layout, and `nullDescriptor` is enabled.
+ pub(crate) unsafe fn make_plane_set(
+     device: &ash::Device,
++    nulls: bool,
+     layout: vk::DescriptorSetLayout,
+ ) -> Result<(vk::DescriptorPool, vk::DescriptorSet), Error> {
+     let sizes = [vk::DescriptorPoolSize {
+@@ -1443,6 +1483,9 @@ pub(crate) unsafe fn make_plane_set(
+             });
+         }
+     };
++    if !nulls {
++        return Ok((pool, set));
++    }
+     let nulls = vec![
+         vk::DescriptorImageInfo::default()
+             .image_view(NULL_PLANE.0)
+@@ -1506,13 +1549,14 @@ pub(crate) fn layout_counts() -> [u32; 7] {
+ ///
+ /// # Safety
+ ///
+-/// `set` is set 1 of `device`, `nullDescriptor` is enabled, and no other thread writes an element
++/// `set` is set 1 of `device`, `nulls` reflects `nullDescriptor`, and no other thread writes an element
+ /// of it meanwhile.
+ unsafe fn fill(
+     device: &ash::Device,
+     set: vk::DescriptorSet,
+     plain: vk::Sampler,
+     compare: vk::Sampler,
++    nulls: bool,
+ ) {
+     let sampled = vec![
+         vk::DescriptorImageInfo::default()
+@@ -1574,7 +1618,7 @@ unsafe fn fill(
+     ];
+     // SAFETY: the caller's contract; a null image or buffer view is a null descriptor under
+     // `nullDescriptor`, and each sampler is the device's.
+-    unsafe { device.update_descriptor_sets(&writes, &[]) };
++    unsafe { device.update_descriptor_sets(if nulls { &writes } else { &writes[2..5] }, &[]) };
+ }
+ 
+ /// The write of `views` into texel-buffer `binding` of `set`, from its first element.
 diff --git a/crates/metal2vulkan-runtime/src/blit.rs b/crates/metal2vulkan-runtime/src/blit.rs
 index 7425666788532998c67a50129adf63e250d3d623..c287f94a1d5bbadfa23bb9c7487e2313e0752cd8 100644
 --- a/crates/metal2vulkan-runtime/src/blit.rs
@@ -96,7 +276,7 @@ index a4b510afd6e73bde83b9c8b1375d338b150075ef..a9d05924f80e5fda203da686c8d355f3
          counters.read_cache_data();
          // SAFETY: the cache is the device's.
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index cc3ef217f452a6231bc22eb9ac84eece2722c4b7..014e263d9f3c25a19caacaabd90e3f8f1fe4353c 100644
+index cc3ef217f452a6231bc22eb9ac84eece2722c4b7..cf3962000bc7c3950e76d497524fee88bd333037 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
 @@ -266,6 +266,9 @@ pub(crate) struct Core {
@@ -109,7 +289,21 @@ index cc3ef217f452a6231bc22eb9ac84eece2722c4b7..014e263d9f3c25a19caacaabd90e3f8f
      pub(crate) counters: Counters,
      /// What the device's timestamps count.
      pub(crate) ticks: Ticks,
-@@ -941,6 +944,9 @@ impl Device {
+@@ -706,10 +709,12 @@ impl Device {
+             .push_next(&mut vulkan11)
+             .push_next(&mut vulkan12)
+             .push_next(&mut vulkan13)
+-            .push_next(&mut robustness2)
+             .push_next(&mut line_rasterization);
+         // An optional extension's structure goes in only where the extension is enabled.
+         let enabled = |name: &std::ffi::CStr| capabilities.extensions.contains(&name);
++        if enabled(ash::ext::robustness2::NAME) {
++            features = features.push_next(&mut robustness2);
++        }
+         if enabled(ash::khr::shader_maximal_reconvergence::NAME) {
+             features = features.push_next(&mut maximal_reconvergence);
+         }
+@@ -941,6 +946,9 @@ impl Device {
              arena_budget: crate::arena::budget(&capabilities.memory, max_block_len),
              max_framebuffer: [limits.max_framebuffer_width, limits.max_framebuffer_height],
          };
@@ -119,7 +313,7 @@ index cc3ef217f452a6231bc22eb9ac84eece2722c4b7..014e263d9f3c25a19caacaabd90e3f8f
          let resolve_modes = ResolveModes {
              depth: vulkan12.supported_depth_resolve_modes,
              stencil: vulkan12.supported_stencil_resolve_modes,
-@@ -978,6 +984,7 @@ impl Device {
+@@ -978,6 +986,7 @@ impl Device {
              coherence: crate::coherence::Coherence::of(&capabilities.memory, memory_types, atom),
              device_local,
              unified_memory,
@@ -127,7 +321,23 @@ index cc3ef217f452a6231bc22eb9ac84eece2722c4b7..014e263d9f3c25a19caacaabd90e3f8f
              counters,
              ticks,
              calibrated,
-@@ -2031,6 +2038,14 @@ impl Core {
+@@ -1802,7 +1811,14 @@ unsafe fn objects(
+     // SAFETY: the device is live.
+     let made = unsafe { Done::new(device) }.and_then(|mut done| {
+         // SAFETY: the device is live, with the floor's features.
+-        let arrays = match unsafe { Arrays::new(device, counters, (buffers, planes, inputs)) } {
++        let arrays = match unsafe {
++            Arrays::new(
++                device,
++                counters,
++                (buffers, planes, inputs),
++                capabilities.features.robustness2.null_descriptor == vk::TRUE,
++            )
++        } {
+             Ok(arrays) => arrays,
+             Err(error) => {
+                 // SAFETY: the completion objects are unused.
+@@ -2031,6 +2047,14 @@ impl Core {
          self.unified_memory
      }
  
@@ -403,6 +613,67 @@ index 066945f6a9e8d94b8bf63a2e3608f190c9acba74..b2b179eaa2bcff018fbca5111c4e7eb9
          }
          if let Some(zeros) = zeros.filter(|_| !copies.is_empty()) {
              device.cmd_copy_buffer(command, zeros, buffer, &copies);
+diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
+index ce0d17137ac7e72d8f23b924c25fda476ecf8b31..48f0289bbc5ce090e621342fe4dcd00cbd36985c 100644
+--- a/crates/metal2vulkan-runtime/src/floor.rs
++++ b/crates/metal2vulkan-runtime/src/floor.rs
+@@ -1478,7 +1478,24 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
+         });
+     }
+     let mut missing = Vec::new();
+-    for &extension in DEVICE_EXTENSIONS {
++    // The G925 can run a subset of Metal passes with partially bound arrays.
++    // Keep this opt-in: shaders that dynamically dereference nil textures require
++    // nullDescriptor, which partially bound descriptors cannot emulate.
++    let mali = cfg!(target_os = "android")
++        && device.vulkan12.driver_id == vk::DriverId::ARM_PROPRIETARY
++        && !device
++            .extensions
++            .iter()
++            .any(|name| name.as_c_str() == ash::ext::robustness2::NAME)
++        && device
++            .vulkan12
++            .driver_name_as_c_str()
++            .is_ok_and(|name| name.to_bytes().starts_with(b"Mali-G925"))
++        && std::env::var("IDROID_MALI_PARTIAL").as_deref() == Ok("1");
++    let required = DEVICE_EXTENSIONS
++        .iter()
++        .filter(|&&ext| !mali || ext != ash::ext::robustness2::NAME);
++    for &extension in required.clone() {
+         if !device
+             .extensions
+             .iter()
+@@ -1497,7 +1514,19 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
+     for feature in REQUIRED.iter().chain(portability) {
+         if *(feature.field)(&mut reported) == vk::TRUE {
+             *(feature.field)(&mut features) = vk::TRUE;
+-        } else {
++        } else if !mali
++            || !matches!(
++                feature.translator,
++                Some(
++                    VkFeature::NullDescriptor
++                        | VkFeature::RobustImageAccess2
++                        | VkFeature::ShaderClipDistance
++                        | VkFeature::ShaderTessellationAndGeometryPointSize
++                        | VkFeature::MultiViewport
++                        | VkFeature::VertexPipelineStoresAndAtomics
++                )
++            )
++        {
+             missing.push(Missing::Feature {
+                 structure: feature.structure,
+                 member: vulkan_name(feature.member),
+@@ -1622,8 +1651,7 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
+         attachment_reads,
+         feedback_loop,
+         features,
+-        extensions: DEVICE_EXTENSIONS
+-            .iter()
++        extensions: required
+             .chain(
+                 OPTIONAL_EXTENSIONS
+                     .iter()
 diff --git a/crates/metal2vulkan-runtime/src/lib.rs b/crates/metal2vulkan-runtime/src/lib.rs
 index e9d61d2ac604e26ceab20e83f8e39c050ff4c751..cc2e03c2d1bd84b81f4189fa952cc326f228bd33 100644
 --- a/crates/metal2vulkan-runtime/src/lib.rs
@@ -516,6 +787,28 @@ index 66108619bb8535f99482214ce4087aab59bd03ca..4e6038dd23655a1837c1c361910655fb
          })
      }
  
+diff --git a/crates/metal2vulkan-runtime/src/tests/arrays.rs b/crates/metal2vulkan-runtime/src/tests/arrays.rs
+index ecc34d18a14bea646f2938679f31ec18086e1222..4a42d7d99aeaae9868c5469b1c52897bec93df2f 100644
+--- a/crates/metal2vulkan-runtime/src/tests/arrays.rs
++++ b/crates/metal2vulkan-runtime/src/tests/arrays.rs
+@@ -274,7 +274,7 @@ mod on_device {
+             let planes = core.translator.profile().second_planes();
+             let inputs = !core.feedback_loop;
+             let made = (buffers, planes, inputs);
+-            let second = unsafe { Arrays::new(&core.device, &counters, made) }
++            let second = unsafe { Arrays::new(&core.device, &counters, made, core.arrays.nulls) }
+                 .unwrap_or_else(|error| panic!("{name}: a second set 1: {error}"));
+             let micros = start.elapsed().as_micros();
+             assert_eq!(counters.gauges().device_samplers, 4, "{name}");
+@@ -381,7 +381,7 @@ mod on_device {
+             for run in grown.iter_mut() {
+                 let before = memory_in_use(&instance, physical.raw());
+                 // SAFETY: the device is live, with `nullDescriptor`, and the layout is its set 2's.
+-                let (pool, _) = unsafe { make_plane_set(&core.device, layout) }
++                let (pool, _) = unsafe { make_plane_set(&core.device, core.arrays.nulls, layout) }
+                     .unwrap_or_else(|error| panic!("{name}: set 2: {error}"));
+                 let after = memory_in_use(&instance, physical.raw());
+                 // SAFETY: nothing used the set; destroying the pool frees it.
 diff --git a/crates/metal2vulkan-runtime/src/tests/memory.rs b/crates/metal2vulkan-runtime/src/tests/memory.rs
 index d6945d81aca42b5bf05a4bca3d55ba9625e6efe9..463562a6ee7c7cd1eac198593ee87201d3203667 100644
 --- a/crates/metal2vulkan-runtime/src/tests/memory.rs
@@ -593,3 +886,35 @@ index ee6298998521e63469bd69ebe125d6f79957b6fc..db3fbc6d6d93a6175ab1fd710d38a4bc
          return Err(over(written.len() as u64));
      }
      Ok(())
+diff --git a/crates/metal2vulkan/src/lower/fragment/color.rs b/crates/metal2vulkan/src/lower/fragment/color.rs
+index 5e8a7a5ad142192542c45982b8524ace3c4eb94f..8ce22f52ba176b075cb6bf38f2a23e5b4c8ebeee 100644
+--- a/crates/metal2vulkan/src/lower/fragment/color.rs
++++ b/crates/metal2vulkan/src/lower/fragment/color.rs
+@@ -281,15 +281,24 @@ fn extended_unorm_read(
+         }));
+     }
+     let planes = crate::metal::format::second_plane(e.pixel_format).is_some();
+-    let plane = planes && form.lanes == 4 && reads_alpha_lane(cx, b.param);
++    let mut plane = planes && form.lanes == 4 && reads_alpha_lane(cx, b.param);
+     if plane && cx.inputs.arrayed_fetches.contains(&color) {
+         let refused = Unsupported::format_use(FormatCause::TwoPlaneAlphaRead);
+         return Err(refused.at_attachment(Attachment::Color(color)).into());
+     }
+     let looped = VkFeature::AttachmentFeedbackLoopLayout;
+     if plane && !cx.profile.fields().enabled.features.contains(&looped) {
+-        let refused = Unsupported::needs(Feature::FramebufferFetch, Capability::Feature(looped));
+-        return Err(refused.at_attachment(Attachment::Color(color)).into());
++        // The O1 display compositor cannot sample the second plane while drawing.
++        // Approximate its destination as opaque (Fields::Ten), keeping the RGB fetch.
++        if cfg!(target_os = "android")
++            && std::env::var("IDROID_MALI_PARTIAL").as_deref() == Ok("1")
++            && cx.entry.ep.name.to_string().starts_with("fixed_frag_lph")
++        {
++            plane = false;
++        } else {
++            let refused = Unsupported::needs(Feature::FramebufferFetch, Capability::Feature(looped));
++            return Err(refused.at_attachment(Attachment::Color(color)).into());
++        }
+     }
+     cx.precision.insert(PrecisionNote::ExtendedRangeFetch);
+     let io = &mut cx.families.stage_io.interface;

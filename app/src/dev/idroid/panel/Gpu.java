@@ -2,6 +2,7 @@ package dev.idroid.panel;
 
 import android.content.Context;
 import android.hardware.display.DisplayManager;
+import android.os.Build;
 import android.util.Log;
 import android.view.Display;
 
@@ -28,6 +29,8 @@ import java.util.zip.ZipFile;
  */
 final class Gpu {
     private static final String TAG = "iDroid";
+    private static final boolean XIAOMI_O1 = Build.VERSION.SDK_INT >= 31
+            && "dijun".equals(Build.DEVICE) && "O1".equals(Build.SOC_MODEL);
     /** The host's socket, in the abstract namespace: this app's processes alone may connect. */
     private static final String SOCKET = "@dev.idroid.panel.gpu";
     private static final String BUNDLE = "assets/gpu/reims-graphics.bundle/";
@@ -64,9 +67,7 @@ final class Gpu {
                     .directory(dir)
                     .redirectErrorStream(true)
                     .redirectOutput(log);
-            // The library keeps its caches (compiled pipelines) under HOME.
-            b.environment().put("HOME", dir.getPath());
-            b.environment().put("TMPDIR", new File(dir, "tmp").getPath());
+            configureHost(b, dir);
             Process p = b.start();
             // It listens once it has its device: a moment where there is one.
             for (int i = 0; i < 150 && p.isAlive(); i++) {
@@ -103,8 +104,7 @@ final class Gpu {
                     .directory(dir)
                     .redirectErrorStream(true)
                     .redirectOutput(log);
-            b.environment().put("HOME", dir.getPath());
-            b.environment().put("TMPDIR", new File(dir, "tmp").getPath());
+            configureHost(b, dir);
             p = b.start();
             for (int i = 0; i < 150 && p.isAlive(); i++) {
                 if (says(log, "listening on")) return Probe.YES;
@@ -120,6 +120,12 @@ final class Gpu {
         }
     }
 
+    private static void configureHost(ProcessBuilder b, File dir) {
+        b.environment().put("HOME", dir.getPath());
+        b.environment().put("TMPDIR", new File(dir, "tmp").getPath());
+        if (XIAOMI_O1) b.environment().put("IDROID_MALI_PARTIAL", "1");
+    }
+
     /** What scripts/boot-gpu.sh gives ikernel, and why, is said there. */
     private static List<String> options(Context c) {
         List<String> o = new ArrayList<>();
@@ -128,6 +134,12 @@ final class Gpu {
                 "--guest-env", "CA_DISABLE_COMPRESSED_CG_IMAGES=1",
                 "--guest-env", "RB_DISABLE_GPU=1",
                 "--guest-env", "CA_DISABLE_COMPUTE_BLUR=1");
+        if (XIAOMI_O1) {
+            // Mali lacks feedback and storage access for Core Animation's two-plane XR target.
+            Collections.addAll(o, "--guest-env", "CA_DISABLE_LUMA_BOOST=1",
+                    "--guest-env", "CA_DISABLE_BACKDROP_COMPUTE=1");
+            return o;
+        }
         // iOS draws as often as this screen refreshes at its fastest.
         float fastest = 0;
         Display d = c.getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
