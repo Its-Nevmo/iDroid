@@ -714,17 +714,14 @@ static bool assumed() { return t_assumed_by && t_assumed_by == self().pid; }
 Cred& cred() { return assumed() ? t_cred : self().cred; }
 
 int assume_identity(uint32_t uid, uint32_t gid) {
-  constexpr uint32_t kNone = 0xffffffffu;
   if (self().cred.euid != 0) return d::EPERM_;  // superuser only, either way (XNU: proc_suser)
-  if (uid == kNone) {  // back to the process's, whatever gid says (XNU: only when assuming one)
+  if (uid == kAuthIdNone) {  // back to the process's, whatever gid says (XNU: only when assuming one)
     if (!assumed()) return d::EPERM_;
     t_assumed_by = 0;
     return 0;
   }
   if (assumed()) return d::EPERM_;  // no nesting
-  t_cred = self().cred;
-  if (uid != kNone) t_cred.ruid = t_cred.euid = t_cred.svuid = uid;
-  if (gid != kNone) t_cred.rgid = t_cred.egid = t_cred.svgid = gid;
+  t_cred = {uid, uid, uid, gid, gid, gid};
   t_assumed_by = self().pid;
   return 0;
 }
