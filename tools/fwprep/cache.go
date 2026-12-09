@@ -57,6 +57,11 @@ var codePatches = []codePatch{
 	{0x184301BB4, []uint32{0xD503237F}, []uint32{branch(0x184301BB4, 0x1846713D8)}},
 	// CAMetalContextCreate() waits 30 s for an IOAcceleratorES service: return NULL at once.
 	{0x1846BA540, nil, []uint32{0xD2800000, 0xD65F03C0}},
+	// IconServices on 24B156 can read an invalid bucket count from store.index.
+	// Treat lookups as misses and skip the matching store so the agent renders
+	// the icon without indexing outside the mapping (tiann/iDroid#10).
+	{0x1C204D824, []uint32{0xF8687A80}, []uint32{0xD2800000}},
+	{0x1C206BAC0, []uint32{0xF8287AB3}, []uint32{0x52800020}},
 }
 
 var le = binary.LittleEndian
