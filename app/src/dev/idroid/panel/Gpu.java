@@ -120,6 +120,14 @@ final class Gpu {
         }
     }
 
+    /** SoCs whose GPU lacks VK_EXT_attachment_feedback_loop_layout where Core Animation's
+     *  two-plane XR passes have been seen to abort backboardd. */
+    private static boolean noFeedbackLoop() {
+        if (android.os.Build.VERSION.SDK_INT < 31) return false;
+        String soc = android.os.Build.SOC_MODEL;
+        return "SM8650".equals(soc);
+    }
+
     /** What scripts/boot-gpu.sh gives ikernel, and why, is said there. */
     private static List<String> options(Context c) {
         List<String> o = new ArrayList<>();
@@ -128,6 +136,15 @@ final class Gpu {
                 "--guest-env", "CA_DISABLE_COMPRESSED_CG_IMAGES=1",
                 "--guest-env", "RB_DISABLE_GPU=1",
                 "--guest-env", "CA_DISABLE_COMPUTE_BLUR=1");
+        if (noFeedbackLoop()) {
+            // Core Animation's luma boost and backdrop compute draw into its two-plane XR
+            // target and read it back (luma_boost_lph, inplace_copy_lph): framebuffer fetch,
+            // which metal2vulkan refuses without VK_EXT_attachment_feedback_loop_layout, and a
+            // refused pipeline aborts backboardd. Seen on the Adreno 750 (SM8650): the first
+            // boot of a new Data volume passed, every later one looped.
+            Collections.addAll(o, "--guest-env", "CA_DISABLE_LUMA_BOOST=1",
+                    "--guest-env", "CA_DISABLE_BACKDROP_COMPUTE=1");
+        }
         // iOS draws as often as this screen refreshes at its fastest.
         float fastest = 0;
         Display d = c.getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
