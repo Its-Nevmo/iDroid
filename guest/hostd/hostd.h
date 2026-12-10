@@ -39,6 +39,9 @@ void idhost_log(const char* module, const char* format, ...) __attribute__((form
 // Replaces kIDHostDir/name with `text` whole. false (and errno) if it cannot.
 bool idhost_write(const char* name, const char* text);
 
+// The same with `size` bytes that need not be text.
+bool idhost_write_bytes(const char* name, const void* bytes, size_t size);
+
 // kIDHostDir/name into `buf` (NUL-terminated, at most size - 1 bytes). false if there is none.
 bool idhost_read(const char* name, char* buf, size_t size);
 

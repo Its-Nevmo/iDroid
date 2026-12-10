@@ -250,8 +250,11 @@ public final class MainActivity extends Activity {
         // A sticky broadcast: the current state comes at once, then every change.
         registerReceiver(battery, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
         motion.start(this, link);  // the accelerometer and gyroscope, to iOS
-        sound = new AudioLink();
-        sound.start();
+        sound = NowPlaying.takeBack();  // the speaker's link, if iOS played on while the app was away
+        if (sound == null) {
+            sound = new AudioLink();
+            sound.start();
+        }
         mic = new MicLink(this);  // records only while iOS takes input, and only if permitted
         mic.start();
         haptics = new HapticLink(this);
@@ -266,6 +269,8 @@ public final class MainActivity extends Activity {
         if (modesOn) modes.start();
         followNightMode();
         Notifications.start(this, true);  // iOS's notifications go to the shade while it is not shown
+        if (!GuestFiles.isOff(guestRoot, "nowplaying") && !GuestFiles.isOff(guestRoot, "hostd"))
+            NowPlaying.start(this, () -> link);  // what iOS plays, in Android's media controls
         // Asked once a showing, together: a refusal is not asked again until the next.
         java.util.ArrayList<String> ask = new java.util.ArrayList<>();
         if (!Location.permitted(this) && !askedLocation) {  // iOS's apps get this device's location (Location)
@@ -335,7 +340,7 @@ public final class MainActivity extends Activity {
         if (camera != null) camera.stop();
         mic.stop();
         haptics.stop();
-        sound.stop();
+        if (!NowPlaying.keep(sound)) sound.stop();  // while iOS plays, its sound goes on
         link.stop();
         volUpHeld = volDownHeld = chord = iosVolUp = iosVolDown = false;  // the new link's server has none down
         homeReady.stop();
