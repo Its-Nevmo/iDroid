@@ -87,7 +87,9 @@ final class GuestFiles {
         try {
             // "framebuffer" in files/guest-off: the firmware's own depth again. The file is iDroid's
             // alone (this and fwprep data write it, with this key only): it goes.
-            if (isOff(root, "framebuffer")) {
+            // Not under "all": on the Adreno 750 a deep framebuffer is what aborted backboardd, and
+            // "all" is the switch for a boot that fails.
+            if (Kernel.lines(new File(root.getParentFile(), "guest-off")).contains("framebuffer")) {
                 if (f.exists() && f.length() < 1024 &&
                         new String(readAll(f), java.nio.charset.StandardCharsets.ISO_8859_1).contains(key) && f.delete())
                     Log.i(TAG, "guest-off: framebuffer depth as the firmware has it");
@@ -114,7 +116,7 @@ final class GuestFiles {
      * modules by name (brightness, appearance, notifications), modes (silent switch, Low Power
      * Mode and Do Not Disturb, SystemModes and their modules), haptics (the speaker driver's
      * haptic device and HapticLink), camera (the probe, the shim and its --camera-apps, the
-     * app's CameraLink), locale (Locales), framebuffer (shallowFramebuffer's file), or
+     * app's CameraLink), locale (Locales), framebuffer (shallowFramebuffer's file; not part of "all"), or
      * all of them as "all". The installer and DNS bridges have no switch: iOS needs them.
      */
     static boolean isOff(File root, String word) {
