@@ -77,6 +77,12 @@ final class HostBridge {
         }
     }
 
+    /** kIDHostDir/name's text as it is now; null if there is none. */
+    String read(String name) {
+        String text = read(new File(dir, name));
+        return text == null ? null : text.trim();
+    }
+
     private void deliver(String name) {
         Handler h = handlers.get(name);
         if (h == null) return;
