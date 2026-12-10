@@ -26,6 +26,12 @@
 //   the battery: u32 'IDBT', u32 charge (percent, 0..100), u32 flags (1 charging, 2 on
 //     external power, 4 full), u32 voltage (mV, 0: not known), i32 temperature (hundredths
 //     of a degree Celsius). Sent when it changes and as the client connects.
+//   the accelerometer: u32 'IDAC', f32 x, f32 y, f32 z, u32 0: acceleration in g on the
+//     device's axes as iOS has them (x to the right of the portrait screen, y to its top, z
+//     out of the glass; at rest, gravity reads -1 on the axis that points up);
+//   the gyroscope: u32 'IDGY', f32 x, f32 y, f32 z, u32 0: rotation rate in radians a second
+//     about the same axes (counterclockwise looking down the axis is positive).
+//     Both come about fifty times a second while the client's sensors run.
 // All little-endian. The process whose framebuffer or digitizer client comes first
 // (backboardd) serves the socket.
 //
@@ -92,11 +98,20 @@ struct Battery {
 };
 using BatterySink = void (*)(const Battery&);
 
+// A sample of the device's motion sensors, as the client sends it (kernel/iokit.cpp keeps the
+// last of each for every process's motion services).
+struct Motion {
+  enum Kind : uint32_t { kAccelerometer, kGyro } kind;
+  float x, y, z;  // g, or radians a second
+};
+using MotionSink = void (*)(const Motion&);
+
 // Starts serving (once per process). Input goes to the sink, on the link's thread; so does
 // the battery.
 void start();
 void set_input_sink(InputSink sink);
 void set_battery_sink(BatterySink sink);
+void set_motion_sink(MotionSink sink);
 
 // The panel is switched on or off (it starts on).
 void power(bool on);

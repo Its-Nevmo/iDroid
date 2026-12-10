@@ -35,6 +35,8 @@ constexpr uint32_t kKeyMagic = 0x594b4449;    // 'IDKY'
 constexpr uint32_t kTimeMagic = 0x4d544449;   // 'IDTM'
 constexpr uint32_t kNoPicturesMagic = 0x504e4449;  // 'IDNP'
 constexpr uint32_t kBatteryMagic = 0x54424449;     // 'IDBT'
+constexpr uint32_t kAccelMagic = 0x43414449;       // 'IDAC'
+constexpr uint32_t kGyroMagic = 0x59474449;        // 'IDGY'
 
 pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 pthread_cond_t g_cond = PTHREAD_COND_INITIALIZER;
@@ -51,6 +53,7 @@ struct PanelClient {
 };
 std::atomic<InputSink> g_sink{nullptr};
 std::atomic<BatterySink> g_battery_sink{nullptr};
+std::atomic<MotionSink> g_motion_sink{nullptr};
 std::atomic<bool> g_started{false};
 
 bool write_all(int fd, const void* p, size_t n) {
@@ -100,6 +103,13 @@ void* touch_main(void* arg) {
     } else if (magic == kBatteryMagic) {
       Battery b{w[0] > 100 ? 100 : w[0], w[1], w[2], static_cast<int32_t>(w[3])};
       if (BatterySink sink = g_battery_sink.load()) sink(b);
+      continue;
+    } else if (magic == kAccelMagic || magic == kGyroMagic) {
+      Motion m{magic == kAccelMagic ? Motion::kAccelerometer : Motion::kGyro, 0, 0, 0};
+      memcpy(&m.x, &w[0], 4);
+      memcpy(&m.y, &w[1], 4);
+      memcpy(&m.z, &w[2], 4);
+      if (MotionSink sink = g_motion_sink.load()) sink(m);
       continue;
     } else if (magic == kNoPicturesMagic) {
       pthread_mutex_lock(&g_lock);
@@ -840,6 +850,7 @@ void start() {
 
 void set_input_sink(InputSink sink) { g_sink.store(sink); }
 void set_battery_sink(BatterySink sink) { g_battery_sink.store(sink); }
+void set_motion_sink(MotionSink sink) { g_motion_sink.store(sink); }
 
 void power(bool on) {
   pthread_mutex_lock(&g_lock);
