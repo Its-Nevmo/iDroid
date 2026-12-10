@@ -294,6 +294,12 @@ public final class MainActivity extends Activity {
             askedContacts = true;
             ask.add(android.Manifest.permission.READ_CONTACTS);
         }
+        boolean calendarOn = !GuestFiles.isOff(guestRoot, "calendar") && !GuestFiles.isOff(guestRoot, "hostd");
+        if (calendarOn && CalendarSync.permitted(this)) CalendarSync.start(this);  // Android's events in iOS's Calendar
+        else if (calendarOn && !askedCalendar) {
+            askedCalendar = true;
+            ask.add(android.Manifest.permission.READ_CALENDAR);
+        }
         if (!ask.isEmpty()) requestPermissions(ask.toArray(new String[0]), LOCATION_REQUEST);
     }
 
@@ -301,6 +307,7 @@ public final class MainActivity extends Activity {
     private Motion motion;
     private boolean askedNotifications;
     private boolean askedContacts;
+    private boolean askedCalendar;
 
     private static final int LOCATION_REQUEST = 1;
     private static final int CAMERA_REQUEST = 2;
@@ -322,6 +329,8 @@ public final class MainActivity extends Activity {
         java.io.File guestRoot = new java.io.File(Kernel.home(this), "root");
         if (request == LOCATION_REQUEST && ContactsSync.permitted(this) && !GuestFiles.isOff(guestRoot, "contacts") &&
                 !GuestFiles.isOff(guestRoot, "hostd")) ContactsSync.start(this);
+        if (request == LOCATION_REQUEST && CalendarSync.permitted(this) && !GuestFiles.isOff(guestRoot, "calendar") &&
+                !GuestFiles.isOff(guestRoot, "hostd")) CalendarSync.start(this);
         if (request == CAMERA_REQUEST && CameraLink.permitted(this) && camera != null) {
             camera.stop();  // a new connection hears the guest's ask again, now with the permission
             startCamera();

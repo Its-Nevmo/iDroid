@@ -283,6 +283,20 @@ changed on Android is handed over as a vCard as the app shows (`ContactsSync`), 
 before. Nothing is deleted on either side. "contacts" in `files/guest-off` switches it off.
 Experimental: not yet tested on a device.
 
+**Calendar** events go from Android to iOS: with the calendar permission, each event added or
+changed on Android (recurring ones, and others from the last 30 days on) is handed over as the
+app shows (`CalendarSync`), and the `calendar` module of `idroid-hostd` saves it to a calendar
+named "Android" in iOS's Calendar, replacing what it made of it before; an event deleted on
+Android is removed there. Repeats keep their frequency, interval, end and weekdays; other
+RRULE parts are dropped. Nothing made on iOS is touched. "calendar" in `files/guest-off`
+switches it off. Experimental: not yet tested on a device.
+
+**Text size, Reduce Motion and Bold Text** follow Android's font size, "Remove animations"
+(animator duration scale 0) and bold text setting, written before each boot with the time
+zone and languages (`fwprep locale`), so a change shows at iOS's next start. As with the locale,
+a choice made in iOS's own Settings stays until Android's changes. "accessibility" in
+`files/guest-off` switches it off. Experimental: not yet tested on a device.
+
 **Alarms** set in iOS's Clock are kept by Android: the `alarms` module of `idroid-hostd` reads
 them every 30 seconds (MobileTimer) and the app sets an Android alarm clock for the next one.
 If iOS is not running when it goes off (the app was closed, or the phone restarted), it rings

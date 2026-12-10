@@ -21,6 +21,8 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- Android's contacts go to iOS's Contacts (ContactsSync). -->
     <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <!-- Android's calendar events go to iOS's Calendar (CalendarSync). -->
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
     <!-- iOS's haptics are this device's vibrator (HapticLink). -->
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- iOS's Clock alarms are kept by Android's alarm clock (Alarms), and set again at its start. -->

@@ -27,6 +27,20 @@ type localeSettings struct {
 	Languages []string `json:"languages,omitempty"`
 	Hour24    string   `json:"hour24,omitempty"` // "yes", "no", "": as the locale has it
 	Dark      string   `json:"dark,omitempty"`   // "yes", "no", "": not said
+	// Accessibility, from Android's display and accessibility settings.
+	TextSize     string `json:"textsize,omitempty"`     // a UIContentSizeCategory name; "": not said
+	ReduceMotion string `json:"reducemotion,omitempty"` // "yes", "no", "": not said
+	BoldText     string `json:"boldtext,omitempty"`     // "yes", "no", "": not said
+}
+
+// textSizes are the content size categories iOS's Text Size and Larger Text settings choose
+// from (UIKit's preferred content size category, as com.apple.UIKit keeps it).
+var textSizes = map[string]bool{
+	"UICTContentSizeCategoryXS": true, "UICTContentSizeCategoryS": true, "UICTContentSizeCategoryM": true,
+	"UICTContentSizeCategoryL": true, "UICTContentSizeCategoryXL": true, "UICTContentSizeCategoryXXL": true,
+	"UICTContentSizeCategoryXXXL": true, "UICTContentSizeCategoryAccessibilityM": true,
+	"UICTContentSizeCategoryAccessibilityL": true, "UICTContentSizeCategoryAccessibilityXL": true,
+	"UICTContentSizeCategoryAccessibilityXXL": true, "UICTContentSizeCategoryAccessibilityXXXL": true,
 }
 
 var (
@@ -47,7 +61,10 @@ func (s localeSettings) valid() error {
 			return fmt.Errorf("language %q", l)
 		}
 	}
-	for _, v := range []string{s.Hour24, s.Dark} {
+	if s.TextSize != "" && !textSizes[s.TextSize] {
+		return fmt.Errorf("text size %q", s.TextSize)
+	}
+	for _, v := range []string{s.Hour24, s.Dark, s.ReduceMotion, s.BoldText} {
 		if v != "" && v != "yes" && v != "no" {
 			return fmt.Errorf("%q is not yes or no", v)
 		}
@@ -131,6 +148,25 @@ func applyLocale(root string, want localeSettings) error {
 			return err
 		}
 	}
+	if want.TextSize != "" && want.TextSize != last.TextSize {
+		// Settings > Display & Brightness > Text Size, and Accessibility's Larger Text.
+		if err := mergePlist(filepath.Join(prefs, "com.apple.UIKit.plist"),
+			map[string]any{"UIPreferredContentSizeCategoryName": want.TextSize}); err != nil {
+			return err
+		}
+	}
+	ax := map[string]any{}
+	if want.ReduceMotion != "" && want.ReduceMotion != last.ReduceMotion {
+		ax["ReduceMotionEnabled"] = want.ReduceMotion == "yes"
+	}
+	if want.BoldText != "" && want.BoldText != last.BoldText {
+		ax["EnhancedTextLegibilityEnabled"] = want.BoldText == "yes"
+	}
+	if len(ax) > 0 {
+		if err := mergePlist(filepath.Join(prefs, "com.apple.Accessibility.plist"), ax); err != nil {
+			return err
+		}
+	}
 	if err := os.MkdirAll(filepath.Dir(stamp), 0o755); err != nil {
 		return err
 	}
@@ -171,6 +207,9 @@ func localeCmd(args []string) error {
 	langs := fl.String("languages", "", "BCP 47 languages, most wanted first, comma-separated")
 	fl.StringVar(&s.Hour24, "hour24", "", "yes or no: the clock's format; empty: the locale's")
 	fl.StringVar(&s.Dark, "dark", "", "yes or no: dark appearance; empty: leave it")
+	fl.StringVar(&s.TextSize, "textsize", "", "UIContentSizeCategory name, e.g. UICTContentSizeCategoryXL; empty: leave it")
+	fl.StringVar(&s.ReduceMotion, "reducemotion", "", "yes or no: Reduce Motion; empty: leave it")
+	fl.StringVar(&s.BoldText, "boldtext", "", "yes or no: Bold Text; empty: leave it")
 	fl.Parse(args)
 	if *root == "" || fl.NArg() != 0 {
 		usage()
