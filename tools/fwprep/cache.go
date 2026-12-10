@@ -62,9 +62,19 @@ var codePatches = []codePatch{
 	{0x184301BB4, []uint32{0xD503237F}, []uint32{branch(0x184301BB4, 0x1846713D8)}},
 	// CAMetalContextCreate() waits 30 s for an IOAcceleratorES service: return NULL at once.
 	{0x1846BA540, nil, []uint32{0xD2800000, 0xD65F03C0}},
-	// IconServices on 24B156 can read an invalid bucket count from store.index.
-	// Treat lookups as misses and skip the matching store so the agent renders
-	// the icon without indexing outside the mapping (tiann/iDroid#10).
+	// IconServices' own code, as the firmware has it: its icon store is used again, so icons
+	// drawn once are not drawn again at every boot. A cache an earlier fwprep patched (the
+	// bypass below) gets the original instructions back.
+	{0x1C204D824, []uint32{0xD2800000}, []uint32{0xF8687A80}},
+	{0x1C206BAC0, []uint32{0x52800020}, []uint32{0xF8287AB3}},
+}
+
+// iconStoreBypass: IconServices on 24B156 read an invalid bucket count from store.index
+// (tiann/iDroid#10), when vm_copy left the store's files without their bytes (issue #6,
+// fixed in ikernel's vm_copy since). These make every lookup a miss and skip the store, so
+// the agent draws each icon again at each boot. Taken only where the word "iconcache" is in
+// files/guest-off (fwprep job), should the store still be bad on a device.
+var iconStoreBypass = []codePatch{
 	{0x1C204D824, []uint32{0xF8687A80}, []uint32{0xD2800000}},
 	{0x1C206BAC0, []uint32{0xF8287AB3}, []uint32{0x52800020}},
 }
@@ -309,8 +319,12 @@ func installName(b []byte, cmds [][3]uint64) string {
 }
 
 func applyCodePatches(b []byte) (int, error) {
+	return applyPatches(b, codePatches)
+}
+
+func applyPatches(b []byte, patches []codePatch) (int, error) {
 	done := 0
-	for _, p := range codePatches {
+	for _, p := range patches {
 		for _, m := range plainMappings(b) {
 			if p.addr < m.addr || p.addr >= m.addr+m.size {
 				continue
@@ -464,6 +478,24 @@ func mapFile(path string, fn func(b []byte) error) error {
 
 // patchCache makes the code patches alone, in a prepared cache: for a patch added since.
 func patchCache(dir string) error {
+	return patchCacheWith(dir, codePatches)
+}
+
+// The prepared cache in a root (fwprep install).
+func rootCacheDir(root string) string {
+	return filepath.Join(root, "private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld")
+}
+
+// iconPatches puts the icon store's code as `bypass` says: the firmware's own, or the bypass.
+func iconPatches(root string, bypass bool) error {
+	p := codePatches[len(codePatches)-2:]
+	if bypass {
+		p = iconStoreBypass
+	}
+	return patchCacheWith(rootCacheDir(root), p)
+}
+
+func patchCacheWith(dir string, patches []codePatch) error {
 	all, err := filepath.Glob(filepath.Join(dir, "dyld_shared_cache_arm64e*"))
 	if err != nil {
 		return err
@@ -476,7 +508,7 @@ func patchCache(dir string) error {
 			if !strings.HasPrefix(string(b[:7]), "dyld_v1") {
 				return nil
 			}
-			_, err := applyCodePatches(b)
+			_, err := applyPatches(b, patches)
 			return err
 		}); err != nil {
 			return fmt.Errorf("%s: %w", filepath.Base(p), err)

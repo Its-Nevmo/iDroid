@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 
 	"github.com/blacktop/go-plist"
 )
@@ -15,7 +16,7 @@ import (
 // Bump whenever launchdDisabledLabels, launchdDisabledAppExtensions, or
 // launchdCoreKeepLabels changes so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v5-f1\n"
+const launchdPruneVersion = "p1-2-v5-f2\n"
 
 // Daemons disabled in /private/var/db/com.apple.xpc.launchd/disabled.plist and removed
 // from /System/Library/xpc/launchd.plist. Covers hardware drivers absent on Android,
@@ -731,5 +732,44 @@ func jobCmd(args []string) error {
 	if err := disableDaemons(filepath.Join(*root, "private/var/db/com.apple.xpc.launchd")); err != nil {
 		return err
 	}
-	return ensureOwnJobs(*root)
+	if err := ensureOwnJobs(*root); err != nil {
+		return err
+	}
+	// The icon store: the firmware's own code, or the bypass where files/guest-off (beside the
+	// root) says "iconcache". A root without a prepared cache (tests) has nothing to patch.
+	if _, err := os.Stat(rootCacheDir(*root)); err == nil {
+		dir := filepath.Dir(filepath.Clean(*root))
+		bypass := guestOff(dir, "iconcache") || guestOff(dir, "all") // as GuestFiles.isOff
+		if err := iconPatches(*root, bypass); err != nil {
+			return fmt.Errorf("icon store: %w", err)
+		}
+		// What the cache has now, for the app (GuestFiles: a changed word runs this again).
+		mark := filepath.Join(*root, iconBypassMark)
+		if bypass {
+			os.MkdirAll(filepath.Dir(mark), 0o755)
+			if err := os.WriteFile(mark, nil, 0o644); err != nil {
+				return err
+			}
+		} else if err := os.Remove(mark); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return nil
+}
+
+// iconBypassMark, in the root: the cache has the icon store's bypass (iconStoreBypass).
+const iconBypassMark = "private/var/idroid/.iconcache-bypass"
+
+// guestOff: does files/guest-off (in dir) name word, on a line of its own?
+func guestOff(dir, word string) bool {
+	b, err := os.ReadFile(filepath.Join(dir, "guest-off"))
+	if err != nil {
+		return false
+	}
+	for _, l := range strings.Split(string(b), "\n") {
+		if strings.TrimSpace(l) == word {
+			return true
+		}
+	}
+	return false
 }

@@ -142,7 +142,7 @@ final class GuestFiles {
      * tools/fwprep/launchd.go's launchdPruneVersion: a root whose job cache an older fwprep
      * pruned gets this one's daemon lists from `fwprep job`, without a firmware install.
      */
-    private static final String LAUNCHD_PRUNE = "p1-2-v5-f1\n";
+    private static final String LAUNCHD_PRUNE = "p1-2-v5-f2\n";
 
     // fwprep owns the job cache, which a firmware install replaces.
     private static void daemonJobs(Context c, File root) {
@@ -159,7 +159,9 @@ final class GuestFiles {
                     jobs.contains("dev.idroid.location") == new File(root, "usr/libexec/idroid-locationd").exists() &&
                     jobs.contains("dev.idroid.clipboard") == new File(root, "usr/libexec/idroid-pasteboardd").exists() &&
                     jobs.contains("dev.idroid.camprobe") == new File(root, "usr/libexec/idroid-camprobe").exists() &&
-                    jobs.contains("dev.idroid.hostd") == new File(root, "usr/libexec/idroid-hostd").exists()) return;
+                    jobs.contains("dev.idroid.hostd") == new File(root, "usr/libexec/idroid-hostd").exists() &&
+                    // the icon store's code as files/guest-off says ("iconcache": the bypass)
+                    isOff(root, "iconcache") == new File(root, "private/var/idroid/.iconcache-bypass").exists()) return;
             File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
             if (!fwprep.exists()) {
                 Log.w(TAG, "no fwprep in this build: cannot register guest daemons");
