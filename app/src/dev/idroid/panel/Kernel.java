@@ -93,6 +93,14 @@ final class Kernel {
         process = null;
     }
 
+    /** Whether iOS runs, started by this app process or an earlier one. Not on the main thread. */
+    static boolean running() {
+        synchronized (Kernel.class) {
+            if (process != null && process.isAlive()) return true;
+        }
+        return panelAnswers();
+    }
+
     private static boolean panelAnswers() {
         try (Socket s = new Socket()) {
             s.connect(new InetSocketAddress("127.0.0.1", PanelLink.PORT), 300);

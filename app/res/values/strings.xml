@@ -172,4 +172,12 @@
     <string name="media_pause">Pause</string>
     <string name="media_play">Play</string>
     <string name="media_previous">Previous</string>
+    <string name="ios_alarm_channel">iOS alarms</string>
+    <string name="ios_alarm_text">Tap to open iOS</string>
+    <string name="ios_alarm_title">iOS alarm</string>
+    <string name="ios_timer_title">iOS timer</string>
+    <string name="openurl_unavailable">Cannot open in iOS: set up iOS first, or "openurl" is switched off.</string>
+    <string name="photos_unavailable">iOS Photos is not available: set up iOS first, or "photos" is switched off.</string>
+    <string name="photos_target">Add to iOS Photos</string>
+    <string name="openurl_target">Open in iOS</string>
 </resources>

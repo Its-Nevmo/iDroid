@@ -51,6 +51,7 @@ public final class MainActivity extends Activity {
         host = new HostBridge(this);
         modes = new SystemModes(this, host, () -> link);
         host.on(Brightness.FILE, new Brightness(this));  // iOS's brightness slider is this screen's
+        host.on(Alarms.FILE, new Alarms(this));  // iOS's alarms ring on Android when iOS is not running
         setContentView(panel);
         if (android.os.Build.VERSION.SDK_INT >= 34) followBackGestures();
         else if (android.os.Build.VERSION.SDK_INT >= 33) takeBack();
@@ -171,10 +172,34 @@ public final class MainActivity extends Activity {
         Notifications.start(this, true);  // iOS's notifications go to the shade while it is not shown
         new Thread(() -> IosApps.publish(app), "apps").start();  // iOS's apps in iDroid's long-press menu
         NowPlaying.start(this, () -> link);  // what iOS plays, in Android's media controls
+        PhotosOut.start(this);  // iOS's new photos and screenshots in Android's gallery
+        // Asked once a showing, together: a refusal is not asked again until the next.
+        java.util.ArrayList<String> ask = new java.util.ArrayList<>();
         if (!Notifications.permitted(this) && !askedNotifications) {  // the shade (Notifications)
             askedNotifications = true;
-            requestPermissions(new String[] {android.Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATIONS_REQUEST);
+            ask.add(android.Manifest.permission.POST_NOTIFICATIONS);
         }
+        if (ContactsSync.permitted(this)) ContactsSync.start(this);  // Android's contacts in iOS's
+        else if (!askedContacts) {
+            askedContacts = true;
+            ask.add(android.Manifest.permission.READ_CONTACTS);
+        }
+        if (CalendarSync.permitted(this)) CalendarSync.start(this);  // Android's events in iOS's Calendar
+        else if (!askedCalendar) {
+            askedCalendar = true;
+            ask.add(android.Manifest.permission.READ_CALENDAR);
+        }
+        if (!ask.isEmpty()) requestPermissions(ask.toArray(new String[0]), NOTIFICATIONS_REQUEST);
+    }
+
+    private boolean askedContacts, askedCalendar;
+
+    @Override
+    public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        if (request != NOTIFICATIONS_REQUEST) return;
+        if (ContactsSync.permitted(this)) ContactsSync.start(this);
+        if (CalendarSync.permitted(this)) CalendarSync.start(this);
     }
 
     private static final int NOTIFICATIONS_REQUEST = 3;

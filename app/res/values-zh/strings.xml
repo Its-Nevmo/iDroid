@@ -169,4 +169,12 @@
     <string name="media_pause">暂停</string>
     <string name="media_play">播放</string>
     <string name="media_previous">上一首</string>
+    <string name="ios_alarm_channel">iOS 闹钟</string>
+    <string name="ios_alarm_text">轻点以打开 iOS</string>
+    <string name="ios_alarm_title">iOS 闹钟</string>
+    <string name="ios_timer_title">iOS 计时器</string>
+    <string name="openurl_unavailable">无法在 iOS 中打开：请先设置 iOS，或 "openurl" 已关闭。</string>
+    <string name="photos_unavailable">iOS 照片不可用：请先设置 iOS，或 "photos" 已关闭。</string>
+    <string name="photos_target">添加到 iOS 照片</string>
+    <string name="openurl_target">在 iOS 中打开</string>
 </resources>
