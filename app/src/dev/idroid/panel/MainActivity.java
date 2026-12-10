@@ -21,6 +21,7 @@ public final class MainActivity extends Activity {
     private PanelLink link;
     private AudioLink sound;
     private MicLink mic;
+    private HapticLink haptics;  // iOS's haptic actuator is this device's vibrator
     private PanelView panel;
     private HomeReady homeReady;
 
@@ -158,6 +159,8 @@ public final class MainActivity extends Activity {
         sound.start();
         mic = new MicLink(this);  // records only while iOS takes input, and only if permitted
         mic.start();
+        haptics = new HapticLink(this);
+        haptics.start();
         if (!MicLink.permitted(this) && !askedMic) {  // asked once a showing: a refusal is not asked again until the next
             askedMic = true;
             requestPermissions(new String[] {android.Manifest.permission.RECORD_AUDIO}, MIC_REQUEST);
@@ -170,6 +173,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onStop() {
         mic.stop();
+        haptics.stop();
         sound.stop();
         link.stop();
         homeReady.stop();

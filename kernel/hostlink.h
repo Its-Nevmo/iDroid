@@ -51,6 +51,13 @@
 // with no header. The guest reads it from the device in records of kMicRecordBytes; one the
 // guest has no room for is lost. The process that opens the device (audiomxd) serves the
 // socket.
+//
+// The vibrator ends at a socket on the panel's port + 4 (+ 3 is kept for a camera link). The
+// audio driver in the guest (guest/audio) opens /dev/idroid-haptic and writes 16-byte records
+// to it, u32 'IDHP', u32 milliseconds, u32 strength (1..255; 0: stop), u32 0, as what the audio
+// server plays to the haptic actuator comes and goes. The socket's client gets each record as
+// it is (one that the client's socket has no room for is lost: a late buzz is worse than none).
+// The process that opens the device (audiomxd) serves the socket.
 #pragma once
 #include <cstdint>
 
@@ -109,5 +116,11 @@ inline constexpr char kMicDevice[] = "/dev/idroid-mic";
 inline constexpr uint32_t kMicRate = 48000, kMicChannels = 2;
 inline constexpr uint32_t kMicRecordBytes = kMicRate / 100 * kMicChannels * 2;  // 10 ms
 int mic_open(bool cloexec);
+
+// Opens the vibrator (kHapticDevice in devfs): the records to write. Writes never wait. -1
+// with errno on failure.
+inline constexpr char kHapticDevice[] = "/dev/idroid-haptic";
+inline constexpr uint32_t kHapticMagic = 0x50484449;  // 'IDHP'
+int haptic_open(bool cloexec);
 
 }  // namespace idroid::hostlink

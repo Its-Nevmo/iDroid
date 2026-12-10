@@ -5,14 +5,18 @@
 // /Library/Audio/Plug-Ins/HAL beside the firmware's own drivers. On a phone the built-in
 // devices come from BuiltinAudioPlugin, over the kernel's IOAudio2 family; here there is no
 // such hardware, and this driver stands for it: an output device (the speaker) and an input
-// device (the microphone), each 48 kHz stereo, 16-bit.
+// device (the microphone), each 48 kHz stereo, 16-bit; and the haptic actuator, an output
+// device of the same format named "Haptics", which is never a default.
 //
 // What the HAL mixes for the speaker is written, as it comes, to /dev/idroid-audio, which
 // ikernel has in devfs and passes on to the host (kernel/hostlink.h): first what the
 // samples are, then one write per IO cycle. What the microphone hears is read from
 // /dev/idroid-mic, which the host fills while this driver has said (a one-byte record, 1 or
-// 0) that the server takes input. The clock is the host's time; nothing paces either
-// device but that.
+// 0) that the server takes input. What the server plays to the haptic actuator is reduced to
+// its strength, one IO cycle at a time, and written to /dev/idroid-haptic as records the host
+// turns into its vibrator's (kernel/hostlink.h); whether the server plays haptics through a
+// device like this one is what its log on a device tells. The clock is the host's time;
+// nothing paces the devices but that.
 #include <CoreAudio/AudioServerPlugIn.h>
 #include <CoreFoundation/CFPlugInCOM.h>
 #include <CoreFoundation/CoreFoundation.h>
@@ -25,10 +29,19 @@
 #include <string.h>
 #include <unistd.h>
 
-enum { kObjPlugIn = kAudioObjectPlugInObject, kObjDevice = 2, kObjStream = 3, kObjMic = 4, kObjMicStream = 5 };
+enum {
+  kObjPlugIn = kAudioObjectPlugInObject,
+  kObjDevice = 2,
+  kObjStream = 3,
+  kObjMic = 4,
+  kObjMicStream = 5,
+  kObjHaptic = 6,
+  kObjHapticStream = 7,
+};
 
 #define kDeviceUID CFSTR("Speaker")
 #define kMicUID CFSTR("Microphone")
+#define kHapticUID CFSTR("Haptics")
 #define kSampleRate 48000.0
 #define kChannels 2
 #define kBytesPerFrame (kChannels * 2)
@@ -39,15 +52,18 @@ static os_log_t gLog;
 static AudioServerPlugInHostRef gHost;
 static pthread_mutex_t gLock = PTHREAD_MUTEX_INITIALIZER;
 static UInt32 gRefCount;
-// Each device's IO: [0] the speaker, [1] the microphone. Guarded by gLock.
+// Each device's IO: [0] the speaker, [1] the microphone, [2] the haptic actuator. Guarded by
+// gLock.
 static struct {
   UInt32 clients;
   UInt64 anchor;   // host time of sample 0
   UInt64 periods;  // time stamps given so far
-} gIO[2];
+} gIO[3];
 static Float64 gHostTicksPerFrame;
 static int gSpeaker = -1;          // /dev/idroid-audio
 static int gMic = -1;              // /dev/idroid-mic
+static int gHaptic = -1;           // /dev/idroid-haptic
+static bool gHapticOn;             // the last record said a strength (IO thread only)
 
 // What the host's microphone sent and the server has not read yet: a ring of frames,
 // guarded by gMicLock. Kept short (kMicKeep at most) so that input is not late; after it
@@ -62,7 +78,9 @@ static UInt8 gMicRing[kMicRingFrames * 4];
 static UInt32 gMicHead, gMicCount;  // first frame, frames held
 static bool gMicPrimed;
 
-static int device_index(AudioObjectID device) { return device == kObjMic ? 1 : 0; }
+static int device_index(AudioObjectID device) { return device == kObjMic ? 1 : device == kObjHaptic ? 2 : 0; }
+static bool is_device(AudioObjectID o) { return o == kObjDevice || o == kObjMic || o == kObjHaptic; }
+static const char* const kDeviceNames[3] = {"speaker", "microphone", "haptics"};
 
 static const AudioStreamBasicDescription kFormat = {
     .mSampleRate = kSampleRate,
@@ -116,9 +134,11 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
                          const void* qualifier, UInt32 inSize, UInt32* outSize, void* out) {
   const bool output_side = a->mScope == kAudioObjectPropertyScopeGlobal || a->mScope == kAudioObjectPropertyScopeOutput;
   const bool input_side = a->mScope == kAudioObjectPropertyScopeGlobal || a->mScope == kAudioObjectPropertyScopeInput;
-  static const AudioObjectID kDevices[2] = {kObjDevice, kObjMic};
+  static const AudioObjectID kDevices[3] = {kObjDevice, kObjMic, kObjHaptic};
   const bool mic = object == kObjMic || object == kObjMicStream;
-  const AudioObjectID kDevice[1] = {mic ? kObjMic : kObjDevice}, kStream[1] = {mic ? kObjMicStream : kObjStream};
+  const bool haptic = object == kObjHaptic || object == kObjHapticStream;
+  const AudioObjectID kDevice[1] = {mic ? kObjMic : haptic ? kObjHaptic : kObjDevice};
+  const AudioObjectID kStream[1] = {mic ? kObjMicStream : haptic ? kObjHapticStream : kObjStream};
   const bool this_side = mic ? input_side : output_side;
   switch (object) {
     case kObjPlugIn:
@@ -128,7 +148,7 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
         case kAudioObjectPropertyOwner: PUT(AudioObjectID, kAudioObjectUnknown);
         case kAudioObjectPropertyManufacturer: PUT(CFStringRef, CFSTR("iDroid"));
         case kAudioObjectPropertyOwnedObjects:
-        case kAudioPlugInPropertyDeviceList: return put_array(kDevices, 2, sizeof(AudioObjectID), inSize, outSize, out);
+        case kAudioPlugInPropertyDeviceList: return put_array(kDevices, 3, sizeof(AudioObjectID), inSize, outSize, out);
         case kAudioPlugInPropertyBoxList: return put_array(kDevices, 0, sizeof(AudioObjectID), inSize, outSize, out);
         case kAudioPlugInPropertyTranslateUIDToBox: PUT(AudioObjectID, kAudioObjectUnknown);
         case kAudioPlugInPropertyTranslateUIDToDevice: {
@@ -136,6 +156,7 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
           PUT(AudioObjectID, !uid                         ? kAudioObjectUnknown
                              : CFEqual(uid, kDeviceUID) ? kObjDevice
                              : CFEqual(uid, kMicUID)    ? kObjMic
+                             : CFEqual(uid, kHapticUID) ? kObjHaptic
                                                         : kAudioObjectUnknown);
         }
         case kAudioPlugInPropertyResourceBundle: PUT(CFStringRef, CFSTR(""));
@@ -143,13 +164,14 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
       break;
     case kObjDevice:
     case kObjMic:
+    case kObjHaptic:
       switch (a->mSelector) {
         case kAudioObjectPropertyBaseClass: PUT(AudioClassID, kAudioObjectClassID);
         case kAudioObjectPropertyClass: PUT(AudioClassID, kAudioDeviceClassID);
         case kAudioObjectPropertyOwner: PUT(AudioObjectID, kObjPlugIn);
-        case kAudioObjectPropertyName: PUT(CFStringRef, mic ? CFSTR("Microphone") : CFSTR("Speaker"));
+        case kAudioObjectPropertyName: PUT(CFStringRef, mic ? CFSTR("Microphone") : haptic ? CFSTR("Haptics") : CFSTR("Speaker"));
         case kAudioObjectPropertyManufacturer: PUT(CFStringRef, CFSTR("iDroid"));
-        case kAudioDevicePropertyDeviceUID: PUT(CFStringRef, mic ? kMicUID : kDeviceUID);
+        case kAudioDevicePropertyDeviceUID: PUT(CFStringRef, mic ? kMicUID : haptic ? kHapticUID : kDeviceUID);
         case kAudioDevicePropertyModelUID: PUT(CFStringRef, CFSTR("iDroidAudio"));
         case kAudioDevicePropertyTransportType: PUT(UInt32, kAudioDeviceTransportTypeBuiltIn);
         case kAudioDevicePropertyRelatedDevices: return put_array(kDevice, 1, sizeof(AudioObjectID), inSize, outSize, out);
@@ -162,7 +184,7 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
           PUT(UInt32, running);
         }
         case kAudioDevicePropertyDeviceCanBeDefaultDevice:
-        case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice: PUT(UInt32, this_side);
+        case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice: PUT(UInt32, this_side && !haptic);  // never the haptics
         case kAudioDevicePropertyLatency:
         case kAudioDevicePropertySafetyOffset: PUT(UInt32, 0);
         case kAudioObjectPropertyOwnedObjects:
@@ -202,6 +224,7 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
       break;
     case kObjStream:
     case kObjMicStream:
+    case kObjHapticStream:
       switch (a->mSelector) {
         case kAudioObjectPropertyBaseClass: PUT(AudioClassID, kAudioObjectClassID);
         case kAudioObjectPropertyClass: PUT(AudioClassID, kAudioStreamClassID);
@@ -229,8 +252,8 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
 }
 
 static bool settable(AudioObjectID object, AudioObjectPropertySelector selector) {
-  if (object == kObjDevice || object == kObjMic) return selector == kAudioDevicePropertyNominalSampleRate;
-  if (object == kObjStream || object == kObjMicStream)
+  if (is_device(object)) return selector == kAudioDevicePropertyNominalSampleRate;
+  if (object == kObjStream || object == kObjMicStream || object == kObjHapticStream)
     return selector == kAudioStreamPropertyIsActive || selector == kAudioStreamPropertyVirtualFormat ||
            selector == kAudioStreamPropertyPhysicalFormat;
   return false;
@@ -339,6 +362,9 @@ static OSStatus Initialize(AudioServerPlugInDriverRef driver, AudioServerPlugInH
   gMic = open("/dev/idroid-mic", O_RDWR | O_NONBLOCK | O_CLOEXEC);
   os_log(gLog, "device '%{public}@', %.0f Hz, %d channels, 16-bit: %{public}s", kMicUID, kSampleRate, kChannels,
          gMic >= 0 ? "ready" : "no /dev/idroid-mic, it hears silence");
+  gHaptic = open("/dev/idroid-haptic", O_WRONLY | O_CLOEXEC);
+  os_log(gLog, "device '%{public}@': %{public}s", kHapticUID,
+         gHaptic >= 0 ? "ready" : "no /dev/idroid-haptic, nothing vibrates");
   return kAudioHardwareNoError;
 }
 
@@ -380,8 +406,34 @@ static void mic_wanted(bool on) {
   write(gMic, &b, 1);
 }
 
+// Tells the host to vibrate for `ms` at `strength` (1..255), or to stop (0).
+static void haptic_record(UInt32 ms, UInt32 strength) {
+  gHapticOn = strength > 0;
+  if (gHaptic < 0) return;
+  const UInt32 rec[4] = {0x50484449 /* 'IDHP' */, ms, strength, 0};
+  write(gHaptic, rec, sizeof rec);  // not taken: lost, as a late buzz would be
+}
+
+// What the server played to the haptic actuator in one IO cycle, as a strength: the cycle's
+// loudest sample, from a 1% floor (below it: nothing) up to 255.
+static void haptic_cycle(const SInt16* samples, UInt32 frames) {
+  UInt32 peak = 0;
+  for (UInt32 i = 0; i < frames * kChannels; ++i) {
+    SInt32 v = samples[i];
+    UInt32 m = (UInt32)(v < 0 ? -v : v);
+    if (m > peak) peak = m;
+  }
+  if (peak < 328) {
+    if (gHapticOn) haptic_record(0, 0);
+    return;
+  }
+  UInt32 strength = peak * 255 / 32768;
+  UInt32 ms = (UInt32)((frames * 1000 + (UInt32)kSampleRate - 1) / (UInt32)kSampleRate);
+  haptic_record(ms ? ms : 1, strength ? strength : 1);
+}
+
 static OSStatus StartIO(AudioServerPlugInDriverRef driver, AudioObjectID device, UInt32 client) {
-  if (device != kObjDevice && device != kObjMic) return kAudioHardwareBadObjectError;
+  if (!is_device(device)) return kAudioHardwareBadObjectError;
   const int d = device_index(device);
   pthread_mutex_lock(&gLock);
   bool first = gIO[d].clients++ == 0;
@@ -392,12 +444,12 @@ static OSStatus StartIO(AudioServerPlugInDriverRef driver, AudioObjectID device,
   UInt32 n = gIO[d].clients;
   pthread_mutex_unlock(&gLock);
   if (first && device == kObjMic) mic_wanted(true);
-  os_log(gLog, "%{public}s IO started (client %u, %u running)", d ? "microphone" : "speaker", client, n);
+  os_log(gLog, "%{public}s IO started (client %u, %u running)", kDeviceNames[d], client, n);
   return kAudioHardwareNoError;
 }
 
 static OSStatus StopIO(AudioServerPlugInDriverRef driver, AudioObjectID device, UInt32 client) {
-  if (device != kObjDevice && device != kObjMic) return kAudioHardwareBadObjectError;
+  if (!is_device(device)) return kAudioHardwareBadObjectError;
   const int d = device_index(device);
   pthread_mutex_lock(&gLock);
   bool last = gIO[d].clients == 1;
@@ -405,14 +457,15 @@ static OSStatus StopIO(AudioServerPlugInDriverRef driver, AudioObjectID device, 
   UInt32 n = gIO[d].clients;
   pthread_mutex_unlock(&gLock);
   if (last && device == kObjMic) mic_wanted(false);
-  os_log(gLog, "%{public}s IO stopped (client %u, %u running)", d ? "microphone" : "speaker", client, n);
+  if (last && device == kObjHaptic) haptic_record(0, 0);  // whatever was playing has stopped
+  os_log(gLog, "%{public}s IO stopped (client %u, %u running)", kDeviceNames[d], client, n);
   return kAudioHardwareNoError;
 }
 
 // The clock: sample kPeriodFrames * n was at the anchor plus n periods of host time.
 static OSStatus GetZeroTimeStamp(AudioServerPlugInDriverRef driver, AudioObjectID device, UInt32 client,
                                  Float64* outSampleTime, UInt64* outHostTime, UInt64* outSeed) {
-  if (device != kObjDevice && device != kObjMic) return kAudioHardwareBadObjectError;
+  if (!is_device(device)) return kAudioHardwareBadObjectError;
   const Float64 ticks_per_period = gHostTicksPerFrame * kPeriodFrames;
   const int d = device_index(device);
   pthread_mutex_lock(&gLock);
@@ -479,6 +532,10 @@ static OSStatus DoIOOperation(AudioServerPlugInDriverRef driver, AudioObjectID d
                               void* mainBuffer, void* secondaryBuffer) {
   if (operation == kAudioServerPlugInIOOperationReadInput && stream == kObjMicStream) {
     read_mic(mainBuffer, frames);
+    return kAudioHardwareNoError;
+  }
+  if (operation == kAudioServerPlugInIOOperationWriteMix && stream == kObjHapticStream) {
+    haptic_cycle(mainBuffer, frames);
     return kAudioHardwareNoError;
   }
   if (operation != kAudioServerPlugInIOOperationWriteMix || stream != kObjStream) return kAudioHardwareNoError;
