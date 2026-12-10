@@ -32,6 +32,8 @@ final class GuestFiles {
     static void install(Context c, File root) {
         copy(c, "assets/audio/iDroidAudio.driver/", new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
         if (copy(c, "assets/daemons/", new File(root, "usr/libexec")) > 0) daemonJobs(c, root);
+        // The camera shim: loaded only by the programs ikernel's --camera-apps names (docs/camera.md).
+        copy(c, "assets/camera/", new File(root, "usr/lib/idroid"));
     }
 
     /**
