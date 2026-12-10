@@ -207,6 +207,7 @@ where logs are within reach and any `ikernel` option can be given:
 | `--camera-apps PROG,…` | insert the camera shim into these programs (experimental, [docs/camera.md](docs/camera.md)); none by default |
 | `--refresh HZ` | the panel's refresh rate (60): how often Core Animation draws at most, and what the app asks this phone's screen for |
 | `--no-motion`, `--no-rotation` | no accelerometer, gyroscope or orientation sensor (the app sends none either); or the sensors without the orientation sensor, so iOS stays portrait |
+| `--keyboard` | a hardware keyboard service: what an Android-attached keyboard types goes to it (the app adds this when Android has a keyboard at boot) |
 
 Inside the app the same options go, one per line, into `files/ikernel.args`; a guest
 program named in `files/ikernel.run` runs instead of launchd.
@@ -282,6 +283,12 @@ changed on Android is handed over as a vCard as the app shows (`ContactsSync`), 
 `contacts` module of `idroid-hostd` saves it to iOS's Contacts, replacing what it made of it
 before. Nothing is deleted on either side. "contacts" in `files/guest-off` switches it off.
 Experimental: not yet tested on a device.
+
+**A hardware keyboard** attached to Android (Bluetooth, USB, a keyboard cover) is iOS's: when
+Android has one at boot, ikernel gets `--keyboard` and gives iOS a keyboard service, and its
+keys go there as an external keyboard's (Ctrl, Shift, Alt as Option, the Windows/Meta key as
+Command). With it iOS keeps its on-screen keyboard down; attach the keyboard before starting
+iOS. "keyboard" in `files/guest-off` switches it off. Experimental: not yet tested on a device.
 
 **Calendar** events go from Android to iOS: with the calendar permission, each event added or
 changed on Android (recurring ones, and others from the last 30 days on) is handed over as the

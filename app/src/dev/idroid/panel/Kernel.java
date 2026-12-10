@@ -68,6 +68,7 @@ final class Kernel {
         File root = new File(home, "root");
         if (GuestFiles.isOff(root, "motion")) cmd.add("--no-motion");
         else if (GuestFiles.isOff(root, "rotation")) cmd.add("--no-rotation");
+        if (HardwareKeyboard.wanted(c, root)) cmd.add("--keyboard");  // an attached keyboard, as iOS's
         java.util.List<String> program = lines(new File(home, "ikernel.run"));
         if (program.isEmpty()) cmd.add("/sbin/launchd"); else cmd.addAll(program);
         try {
