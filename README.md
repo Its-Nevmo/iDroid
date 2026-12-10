@@ -320,7 +320,8 @@ iOS's Home Screen shows, with their icons, and "iOS apps" in iDroid's long-press
 them: tap one to open it in iOS, touch and hold to pin it to Android's home screen. A pinned
 app opens straight into it, booting iOS first if need be. The three opened last are in the
 long-press menu too. "apps" in `files/guest-off` switches it off. Experimental: not yet tested
-on a device.
+on a device. Tapping one of iOS's notifications in Android's shade opens
+the app it is from.
 
 **Haptics** are experimental: the speaker's driver also gives the audio server a haptic
 actuator, an output device named "Haptics" that is never a default. What is played to it is
