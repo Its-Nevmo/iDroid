@@ -109,6 +109,47 @@ iPhone14,7) and the ISP's own firmware, with `appleh13camerad` for its calibrati
 2. **A FigCaptureSource of our own inside cameracaptured**: replace the source the capture
    graph gets from the ISP with one that reads the device. Every app would see a camera, but
    it means the private CMCapture interfaces of this exact firmware, found by disassembly.
+   Evaluated (stage 4), not built; see "Stage 4" below.
 3. **ISP user-client emulation**: rejected above.
 
 The transport here is what all three need; the probe proves it on the device first.
+
+## Stage 4: a frame source inside cameracaptured (evaluated 2026-12-10, not built)
+
+Goal: the firmware's own Camera app, and every app without the shim, sees a camera.
+
+What sits in the way, top to bottom:
+
+- An app's AVFoundation does not touch the camera: AVCaptureSession and its sources are
+  proxies (FigCaptureSessionRemote, FigCaptureSourceRemote) over FigXPC to the capture
+  daemon. The names show in logs apps get today ([Apple forums thread 810894][fig]).
+- In the daemon, CMCapture builds the session's graph of BW nodes from FigCaptureSource
+  objects. Those come from the platform's capture-device vendor, which on this phone wraps
+  the ISP (AppleH13CamIn). Sources and their streams are CoreMedia "CMBaseObject" classes:
+  C function tables (copyProperty, setProperty, start/stop, a sample-buffer callback) whose
+  layout and property keys are private and change between iOS releases.
+- The graph expects each frame's attachments to carry the ISP's metadata (exposure, gain,
+  focus position, face and scene data, 3A statistics, timing). The photo path (Smart HDR,
+  Deep Fusion nodes) reads many of these and asserts on their absence; the preview and video
+  paths need fewer.
+- The daemon also expects the device's capabilities as property lists (formats, zoom
+  factors, multi-camera groupings) that the vendor builds from the ISP's sensor
+  descriptions.
+
+What stage 4 would take:
+
+1. The OS cryptex's dyld shared cache, to disassemble CMCapture and the vendor in this exact
+   firmware (iOS 27.2.1, 24B156): the vtable layouts, property keys, the minimum attachments.
+2. A library inserted into cameracaptured (ikernel can do that the way --camera-apps does)
+   that registers one FigCaptureSource whose stream reads /dev/idroid-camera and stamps
+   plausible metadata on each frame.
+3. Iteration on the device for each assert, first for preview, then video, then photos.
+
+Judgement: several weeks of reverse engineering, tied to one firmware build, with nothing
+testable off the device. Not worth starting before the shim (stages 2 and 3) has run on the
+phone. A cheaper first look at the stock Camera app: put `Camera` in --camera-apps with
+`--log trap --only Camera` in ikernel.args, open the app, and collect the shim's
+`idroid-camshim:` lines and the private calls that fail. That shows how far the shim is from
+the Camera app before committing to stage 4.
+
+[fig]: https://developer.apple.com/forums/thread/810894
