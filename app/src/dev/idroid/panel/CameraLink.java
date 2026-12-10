@@ -45,6 +45,7 @@ final class CameraLink {
     static final int PORT = PanelLink.PORT + 3;
     private static final int CONTROL = 0x43434449;  // 'IDCC'
     private static final int FRAME = 0x46434449;    // 'IDCF'
+    private static final int LENS = 0x5a434449;     // 'IDCZ': zoom and focus point
     private static final int NV12 = 0;              // kCameraNV12
     private static final int TURN_SHIFT = 8, MIRRORED = 1 << 10;  // kCameraTurnShift, kCameraMirrored
     private static final int HEADER = 24;
@@ -89,10 +90,17 @@ final class CameraLink {
                 socket = s;
                 DataInputStream in = new DataInputStream(s.getInputStream());
                 byte[] message = new byte[24];
+                float[] lens = {1, -1, -1};  // the link's latest zoom and focus point
                 while (running) {
                     in.readFully(message);
                     ByteBuffer m = ByteBuffer.wrap(message).order(ByteOrder.LITTLE_ENDIAN);
-                    if (m.getInt() != CONTROL) throw new IOException("unexpected message");
+                    int magic = m.getInt();
+                    if (magic == LENS) {
+                        lens = new float[] {m.getFloat(), m.getFloat(), m.getFloat()};
+                        if (capture != null) capture.lens(lens);
+                        continue;
+                    }
+                    if (magic != CONTROL) throw new IOException("unexpected message");
                     boolean on = m.getInt() != 0;
                     boolean front = m.getInt() != 0;
                     int width = m.getInt(), height = m.getInt(), fps = m.getInt();
@@ -110,6 +118,7 @@ final class CameraLink {
                         continue;
                     }
                     capture = new Capture(context, s.getOutputStream(), front, width, height, fps);
+                    capture.lens(lens);
                     capture.begin();
                 }
             } catch (IOException | RuntimeException e) {
@@ -140,6 +149,10 @@ final class CameraLink {
         private int format = NV12;  // with the picture's turn and mirroring (kernel/hostlink.h)
         private volatile boolean finished;
         private boolean opening;  // openCamera asked, no answer yet: its callback ends the thread
+        private float[] lens = {1, -1, -1};  // zoom, focus point (sensor frame, 0..1; -1 none)
+        private CameraCharacteristics chars;
+        private CameraCaptureSession session;
+        private CaptureRequest.Builder request;
 
         Capture(Context context, OutputStream out, boolean front, int width, int height, int fps) {
             this.context = context;
@@ -162,7 +175,7 @@ final class CameraLink {
                     Log.w(TAG, "camera link: no " + (front ? "front" : "back") + " camera");
                     return;
                 }
-                CameraCharacteristics chars = cameras.getCameraCharacteristics(id);
+                chars = cameras.getCameraCharacteristics(id);
                 Size size = nearest(chars, width, height);
                 Integer sensor = chars.get(CameraCharacteristics.SENSOR_ORIENTATION);
                 format = NV12 | (((sensor == null ? 0 : sensor) / 90) & 3) << TURN_SHIFT | (front ? MIRRORED : 0);
@@ -207,16 +220,13 @@ final class CameraLink {
         @SuppressWarnings("deprecation")  // the list form: API 26
         private void session(CameraDevice d) {
             try {
-                CaptureRequest.Builder request = d.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+                request = d.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
                 request.addTarget(reader.getSurface());
                 request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, new Range<>(Math.min(fps, 15), fps));
                 d.createCaptureSession(Collections.singletonList(reader.getSurface()), new CameraCaptureSession.StateCallback() {
                     @Override public void onConfigured(CameraCaptureSession s) {
-                        try {
-                            s.setRepeatingRequest(request.build(), null, handler);
-                        } catch (CameraAccessException | RuntimeException e) {
-                            Log.w(TAG, "camera link: cannot start the capture", e);
-                        }
+                        session = s;
+                        apply(false);
                     }
                     @Override public void onConfigureFailed(CameraCaptureSession s) {
                         Log.w(TAG, "camera link: capture session refused");
@@ -224,6 +234,65 @@ final class CameraLink {
                 }, handler);
             } catch (CameraAccessException | RuntimeException e) {
                 Log.w(TAG, "camera link: cannot make the capture session", e);
+            }
+        }
+
+        /** iOS's zoom and focus point, from any thread: applied on the capture's. */
+        void lens(float[] now) {
+            float[] copy = now.clone();
+            if (handler == null) {
+                lens = copy;
+                return;
+            }
+            handler.post(() -> {
+                boolean refocus = copy[1] != lens[1] || copy[2] != lens[2];
+                lens = copy;
+                apply(refocus);
+            });
+        }
+
+        /**
+         * On the capture's thread: the repeating request with the zoom as a crop of the sensor's
+         * active array (Camera2's digital zoom) and the focus point as an AF/AE region, and, when
+         * the point changed, one autofocus trigger.
+         */
+        private void apply(boolean refocus) {
+            if (session == null || request == null || chars == null || finished) return;
+            android.graphics.Rect active = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+            Float maxZoom = chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM);
+            try {
+                if (active != null) {
+                    float zoom = Math.max(1, Math.min(lens[0], maxZoom == null ? 1 : maxZoom));
+                    int cw = Math.round(active.width() / zoom), ch = Math.round(active.height() / zoom);
+                    int cx = active.left + (active.width() - cw) / 2, cy = active.top + (active.height() - ch) / 2;
+                    request.set(CaptureRequest.SCALER_CROP_REGION, new android.graphics.Rect(cx, cy, cx + cw, cy + ch));
+                    Integer afRegions = chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF);
+                    if (lens[1] >= 0 && lens[2] >= 0 && afRegions != null && afRegions > 0) {
+                        // The point is across the (cropped) picture: into the active array.
+                        int px = cx + Math.round(lens[1] * cw), py = cy + Math.round(lens[2] * ch);
+                        int half = Math.max(16, Math.min(cw, ch) / 10);
+                        android.hardware.camera2.params.MeteringRectangle[] at = {
+                            new android.hardware.camera2.params.MeteringRectangle(
+                                Math.max(active.left, px - half), Math.max(active.top, py - half),
+                                2 * half, 2 * half, android.hardware.camera2.params.MeteringRectangle.METERING_WEIGHT_MAX - 1)};
+                        request.set(CaptureRequest.CONTROL_AF_REGIONS, at);
+                        request.set(CaptureRequest.CONTROL_AE_REGIONS, at);
+                        request.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO);
+                    } else {
+                        request.set(CaptureRequest.CONTROL_AF_REGIONS, null);
+                        request.set(CaptureRequest.CONTROL_AE_REGIONS, null);
+                        request.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+                    }
+                }
+                request.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE);
+                session.setRepeatingRequest(request.build(), null, handler);
+                if (refocus && lens[1] >= 0) {
+                    request.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START);
+                    session.capture(request.build(), null, handler);
+                    request.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE);
+                }
+            } catch (CameraAccessException | RuntimeException e) {
+                Log.w(TAG, "camera link: cannot start or change the capture", e);
             }
         }
 

@@ -58,7 +58,12 @@ final class Kernel {
         firstBootOnCpu = Setup.firstBoot(c) && Gpu.wanted(c, home);
         if (firstBootOnCpu) Log.i(TAG, "first boot of this Data volume: on the CPU, then again on the GPU");
         else cmd.addAll(Gpu.start(c, home));  // hardware rendering, where the GPU's host starts
-        cmd.addAll(lines(new File(home, "ikernel.args")));
+        java.util.List<String> args = lines(new File(home, "ikernel.args"));
+        if (GuestFiles.isOff(new File(home, "root"), "camera")) {  // guest-off: no camera shim
+            int at = args.indexOf("--camera-apps");
+            if (at >= 0) args.subList(at, Math.min(at + 2, args.size())).clear();
+        }
+        cmd.addAll(args);
         java.util.List<String> program = lines(new File(home, "ikernel.run"));
         if (program.isEmpty()) cmd.add("/sbin/launchd"); else cmd.addAll(program);
         try {

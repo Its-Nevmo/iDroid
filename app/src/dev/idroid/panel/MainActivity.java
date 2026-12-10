@@ -289,6 +289,10 @@ public final class MainActivity extends Activity {
     private static final int CAMERA_REQUEST = 2;
 
     private void startCamera() {
+        if (GuestFiles.isOff(new java.io.File(Kernel.home(this), "root"), "camera")) {  // guest-off
+            camera = null;
+            return;
+        }
         camera = new CameraLink(this, () -> runOnUiThread(() ->
                 requestPermissions(new String[] {android.Manifest.permission.CAMERA}, CAMERA_REQUEST)));
         camera.start();
@@ -325,7 +329,7 @@ public final class MainActivity extends Activity {
         modes.stop();
         Notifications.shown(false);
         unregisterReceiver(battery);
-        camera.stop();
+        if (camera != null) camera.stop();
         mic.stop();
         haptics.stop();
         sound.stop();
