@@ -21,6 +21,7 @@ import java.net.Socket;
 final class Kernel {
     private static final String TAG = "iDroid";
     private static Process process;  // the first ikernel process (launchd), if this app process started it
+    private static boolean gpu;  // this boot draws with the GPU's host (Gpu), not on the CPU
 
     enum State { NO_FIRMWARE, RUNNING, FAILED }
 
@@ -28,6 +29,11 @@ final class Kernel {
 
     static File home(Context c) {
         return c.getFilesDir();
+    }
+
+    /** Does the boot under way draw with the GPU's host, rather than on the CPU? */
+    static boolean drawsWithGpu() {
+        return gpu;
     }
 
     /** Is the firmware's root file system in place (scripts/demo.sh puts it there)? */
@@ -49,7 +55,9 @@ final class Kernel {
         cmd.add("--root");
         cmd.add(new File(home, "root").getPath());
         GuestFiles.install(c, new File(home, "root"));  // the speaker's driver, the app installer, an 8-bit framebuffer
-        cmd.addAll(Gpu.start(c, home));  // hardware rendering, where the GPU's host starts
+        java.util.List<String> hardware = Gpu.start(c, home);  // hardware rendering, where the GPU's host starts
+        gpu = !hardware.isEmpty();
+        cmd.addAll(hardware);
         cmd.addAll(lines(new File(home, "ikernel.args")));
         java.util.List<String> program = lines(new File(home, "ikernel.run"));
         if (program.isEmpty()) cmd.add("/sbin/launchd"); else cmd.addAll(program);

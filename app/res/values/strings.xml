@@ -5,6 +5,9 @@
     <string name="status_first_boot_detail">This takes about a minute. Later starts are faster.</string>
     <string name="status_failed">iOS did not start</string>
     <string name="status_failed_detail">Its log is files/ikernel.log</string>
+    <!-- Hardware rendering refused a pipeline iOS needs: the same system, booted on the CPU. -->
+    <string name="status_no_gpu">Starting iOS on the CPU</string>
+    <string name="status_no_gpu_detail">This GPU driver cannot build one of the pipelines iOS needs. Software rendering instead: slower, but it starts.</string>
 
     <!-- The first-run guide (SetupActivity). -->
     <string name="setup_step">Step %1$d of %2$d</string>

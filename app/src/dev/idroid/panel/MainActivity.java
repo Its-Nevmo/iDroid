@@ -149,6 +149,7 @@ public final class MainActivity extends Activity {
                 panel.setStatus(app.getString(R.string.status_failed), app.getString(R.string.status_failed_detail));
             else if (first)
                 panel.setStatus(app.getString(R.string.status_first_boot), app.getString(R.string.status_first_boot_detail));
+            GpuWatch.start(app, panel);  // hardware rendering, watched: a refused pipeline boots on the CPU
         }, "boot").start();
         link.start();
         sound = new AudioLink();
