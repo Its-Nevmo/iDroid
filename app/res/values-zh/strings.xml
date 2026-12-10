@@ -141,4 +141,9 @@
     </plurals>
     <string name="openurl_target">在 iOS 中打开</string>
     <string name="openurl_unavailable">无法在 iOS 中打开：请先设置 iOS，或 "openurl" 已关闭。</string>
+    <string name="ios_apps">iOS 应用</string>
+    <string name="ios_apps_hint">轻点在 iOS 中打开；按住可添加到主屏幕。</string>
+    <string name="ios_apps_empty">尚未列出 iOS 应用：请先启动 iOS 并等待一分钟。</string>
+    <string name="ios_apps_no_pin">此启动器无法固定快捷方式。</string>
+    <string name="ios_apps_unavailable">无法打开 iOS 应用：请先设置 iOS，或 "apps" 已关闭。</string>
 </resources>
