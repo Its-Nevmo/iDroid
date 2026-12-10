@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package main
+
+import (
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/blacktop/go-plist"
+)
+
+// The app runs `fwprep locale` before each boot with Android's settings, so that iOS keeps
+// this device's time zone, language, region and clock format: prepareData leaves UTC and
+// en-US. Each setting is written only when Android's has changed since it was last written
+// (localeStamp), so a choice made in iOS's own Settings stays until Android's changes.
+
+const localeStamp = "private/var/idroid/locale.json"
+
+type localeSettings struct {
+	TimeZone  string   `json:"timezone,omitempty"`
+	Locale    string   `json:"locale,omitempty"`
+	Languages []string `json:"languages,omitempty"`
+	Hour24    string   `json:"hour24,omitempty"` // "yes", "no", "": as the locale has it
+	Dark      string   `json:"dark,omitempty"`   // "yes", "no", "": not said
+}
+
+var (
+	tzName   = regexp.MustCompile(`^[A-Za-z0-9_+\-]+(/[A-Za-z0-9_+\-]+)*$`)
+	locName  = regexp.MustCompile(`^[A-Za-z]{2,8}([_-][A-Za-z0-9]{1,8})*(@[A-Za-z0-9=;\-]+)?$`)
+	langName = regexp.MustCompile(`^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$`)
+)
+
+func (s localeSettings) valid() error {
+	if s.TimeZone != "" && (!tzName.MatchString(s.TimeZone) || strings.Contains(s.TimeZone, "..")) {
+		return fmt.Errorf("time zone %q", s.TimeZone)
+	}
+	if s.Locale != "" && !locName.MatchString(s.Locale) {
+		return fmt.Errorf("locale %q", s.Locale)
+	}
+	for _, l := range s.Languages {
+		if !langName.MatchString(l) {
+			return fmt.Errorf("language %q", l)
+		}
+	}
+	for _, v := range []string{s.Hour24, s.Dark} {
+		if v != "" && v != "yes" && v != "no" {
+			return fmt.Errorf("%q is not yes or no", v)
+		}
+	}
+	return nil
+}
+
+// applyLocale writes what differs between want and the stamp's last, then the stamp.
+func applyLocale(root string, want localeSettings) error {
+	if err := want.valid(); err != nil {
+		return err
+	}
+	var last localeSettings
+	stamp := filepath.Join(root, localeStamp)
+	if raw, err := os.ReadFile(stamp); err == nil {
+		json.Unmarshal(raw, &last) // a bad stamp: everything is written again
+	}
+	v := filepath.Join(root, "private/var")
+	if want.TimeZone != "" && want.TimeZone != last.TimeZone {
+		// The zone's file is looked up by iOS through /usr/share/zoneinfo; one it lacks reads as UTC.
+		if err := os.MkdirAll(filepath.Join(v, "db/timezone"), 0o755); err != nil {
+			return err
+		}
+		localtime := filepath.Join(v, "db/timezone/localtime")
+		tmp := localtime + ".new"
+		os.Remove(tmp)
+		if err := os.Symlink("/usr/share/zoneinfo/"+want.TimeZone, tmp); err != nil {
+			return err
+		}
+		if err := os.Rename(tmp, localtime); err != nil {
+			return err
+		}
+	}
+	global := map[string]any{}
+	changed := false
+	if want.Locale != "" && want.Locale != last.Locale {
+		global["AppleLocale"] = want.Locale
+		changed = true
+	}
+	if len(want.Languages) > 0 && strings.Join(want.Languages, ",") != strings.Join(last.Languages, ",") {
+		langs := make([]any, len(want.Languages))
+		for i, l := range want.Languages {
+			langs[i] = l
+		}
+		global["AppleLanguages"] = langs
+		changed = true
+	}
+	if want.Hour24 != last.Hour24 {
+		global["AppleICUForce24HourTime"] = want.Hour24 == "yes"
+		global["AppleICUForce12HourTime"] = want.Hour24 == "no"
+		changed = true
+	}
+	prefs := filepath.Join(v, "mobile/Library/Preferences")
+	if changed {
+		if err := mergePlist(filepath.Join(prefs, ".GlobalPreferences.plist"), global); err != nil {
+			return err
+		}
+	}
+	if want.Dark != "" && want.Dark != last.Dark {
+		// UIKit's appearance setting (Settings > Display & Brightness): 1 light, 2 dark.
+		mode := 1
+		if want.Dark == "yes" {
+			mode = 2
+		}
+		if err := mergePlist(filepath.Join(prefs, "com.apple.uikitservices.userInterfaceStyleMode.plist"),
+			map[string]any{"UserInterfaceStyleMode": mode}); err != nil {
+			return err
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(stamp), 0o755); err != nil {
+		return err
+	}
+	raw, _ := json.Marshal(want)
+	return os.WriteFile(stamp, raw, 0o644)
+}
+
+// mergePlist sets keys in the dictionary plist at path (made where there is none; one that
+// cannot be read is made anew), keeping its other keys.
+func mergePlist(path string, keys map[string]any) error {
+	doc := map[string]any{}
+	if raw, err := os.ReadFile(path); err == nil {
+		if _, err := plist.Unmarshal(raw, &doc); err != nil || doc == nil {
+			doc = map[string]any{}
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	for k, val := range keys {
+		doc[k] = val
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := writePlist(tmp, doc); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func localeCmd(args []string) error {
+	fl := flag.NewFlagSet("locale", flag.ExitOnError)
+	root := fl.String("root", "", "the root")
+	var s localeSettings
+	fl.StringVar(&s.TimeZone, "timezone", "", "Olson time zone, e.g. America/Chicago")
+	fl.StringVar(&s.Locale, "locale", "", "ICU locale, e.g. en_US")
+	langs := fl.String("languages", "", "BCP 47 languages, most wanted first, comma-separated")
+	fl.StringVar(&s.Hour24, "hour24", "", "yes or no: the clock's format; empty: the locale's")
+	fl.StringVar(&s.Dark, "dark", "", "yes or no: dark appearance; empty: leave it")
+	fl.Parse(args)
+	if *root == "" || fl.NArg() != 0 {
+		usage()
+	}
+	if *langs != "" {
+		s.Languages = strings.Split(*langs, ",")
+	}
+	return applyLocale(*root, s)
+}
