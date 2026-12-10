@@ -164,10 +164,6 @@
     <string name="local_cancel">Cancel preparation</string>
     <string name="local_hint">Select the original iPhone 14 IPSW from local storage. Small Apple key requests may still be needed.</string>
 
-    <string name="local_open">Open local IPSW</string>
-    <string name="local_install">Preparing from local IPSW</string>
-    <string name="local_cancel">Cancel preparation</string>
-    <string name="local_hint">Select the original iPhone 14 IPSW from local storage. Small Apple key requests may still be needed.</string>
 
 
     <!-- The settings (SettingsActivity), from a long press on the app's icon. -->

@@ -160,10 +160,6 @@
     <string name="local_cancel">取消准备</string>
     <string name="local_hint">请选择手机本地的原始 iPhone 14 IPSW。首次安装可能仍需联网获取少量 Apple 密钥数据。</string>
 
-    <string name="local_open">打开本地 IPSW</string>
-    <string name="local_install">正在从本地 IPSW 准备系统</string>
-    <string name="local_cancel">取消准备</string>
-    <string name="local_hint">请选择手机本地的原始 iPhone 14 IPSW。首次安装可能仍需联网获取少量 Apple 密钥数据。</string>
 
 
     <!-- 设置（SettingsActivity），长按 App 图标进入。 -->
