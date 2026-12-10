@@ -3,6 +3,11 @@
 package dev.idroid.panel;
 
 import android.app.Activity;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.os.BatteryManager;
 import android.os.Bundle;
 import android.view.KeyEvent;
 import android.view.WindowInsets;
@@ -24,6 +29,25 @@ public final class MainActivity extends Activity {
     private HomeReady homeReady;
     private Location location;
     private boolean askedLocation;  // once a showing: a refusal is not asked again until the next
+
+    /** The phone's battery is this device's: each change goes to iOS over the panel link. */
+    private final BroadcastReceiver battery = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context c, Intent i) {
+            int level = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+            int scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
+            if (level < 0 || scale <= 0) return;
+            int status = i.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN);
+            int flags = 0;
+            if (status == BatteryManager.BATTERY_STATUS_CHARGING) flags |= PanelLink.BATTERY_CHARGING;
+            if (status == BatteryManager.BATTERY_STATUS_FULL) flags |= PanelLink.BATTERY_FULL;
+            if (i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0) flags |= PanelLink.BATTERY_EXTERNAL;
+            PanelLink l = link;
+            if (l != null)
+                l.battery(Math.round(level * 100f / scale), flags, i.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0),
+                        i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 250) * 10);  // tenths of a degree
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -167,6 +191,8 @@ public final class MainActivity extends Activity {
                 panel.setStatus(app.getString(R.string.status_first_boot), app.getString(R.string.status_first_boot_detail));
         }, "boot").start();
         link.start();
+        // A sticky broadcast: the current state comes at once, then every change.
+        registerReceiver(battery, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
         sound = new AudioLink();
         sound.start();
         if (Location.permitted(this)) {
@@ -189,6 +215,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onStop() {
         location.stop();
+        unregisterReceiver(battery);
         sound.stop();
         link.stop();
         homeReady.stop();

@@ -13,7 +13,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 
 /**
  * The client end of ikernel's panel link (kernel/hostlink.h): frames and the panel's power
- * state come in, touches and button changes go out. Reconnects for as long as it runs.
+ * state come in, touches, button changes and the battery go out. Reconnects for as long as it runs.
  */
 final class PanelLink {
     static final int PORT = 27042;
@@ -23,6 +23,10 @@ final class PanelLink {
     private static final int KEY = 0x594B4449;    // 'IDKY'
     private static final int TIME = 0x4D544449;   // 'IDTM'
     private static final int NO_PICTURES = 0x504E4449;  // 'IDNP'
+    private static final int BATTERY = 0x54424449;  // 'IDBT'
+
+    /** Battery flags, as kernel/hostlink.h has them. */
+    static final int BATTERY_CHARGING = 1, BATTERY_EXTERNAL = 2, BATTERY_FULL = 4;
 
     static final int DOWN = 0, MOVE = 1, UP = 2;
     /** HID consumer page usages of the phone's buttons. */
@@ -42,6 +46,7 @@ final class PanelLink {
     private volatile boolean running = true;
     private volatile Socket socket;
     private long touchTime;  // the time the server has for the touches that follow
+    private volatile int[] battery;  // the device's battery as last reported: percent, flags, mV, 0.01 C
     private Thread reader, writer;
 
     PanelLink(Listener listener) {
@@ -81,6 +86,21 @@ final class PanelLink {
         send(packet(KEY).putInt(0x0C).putInt(usage).putInt(down ? 1 : 0).putInt(0));
     }
 
+    /**
+     * The device's battery, which is the phone's: charge in percent, BATTERY_* flags, voltage in
+     * millivolts (0: not known), temperature in hundredths of a degree Celsius. Kept, and sent
+     * again to each new server.
+     */
+    void battery(int percent, int flags, int millivolts, int centiCelsius) {
+        battery = new int[] {percent, flags, millivolts, centiCelsius};
+        sendBattery();
+    }
+
+    private void sendBattery() {
+        int[] b = battery;
+        if (b != null) send(packet(BATTERY).putInt(b[0]).putInt(b[1]).putInt(b[2]).putInt(b[3]));
+    }
+
     private static ByteBuffer packet(int magic) {
         return ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN).putInt(magic);
     }
@@ -103,6 +123,7 @@ final class PanelLink {
                 }
                 // The pictures the GPU's host shows come as its buffers (DisplayLink), not here.
                 if (DisplayLink.LOADED) send(packet(NO_PICTURES).putInt(1).putInt(0).putInt(0).putInt(0));
+                sendBattery();
                 listener.onConnection(true);
                 DataInputStream in = new DataInputStream(s.getInputStream());
                 while (running) {

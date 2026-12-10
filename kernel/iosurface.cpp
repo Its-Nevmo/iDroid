@@ -333,6 +333,25 @@ void reset_after_fork() {
   new (&g_local_lock) std::mutex();
 }
 
+// A surface that could not be made: a picture that stays blank (a wallpaper, a widget, a
+// folder icon) often starts as one. Said without --log, at most kCreateFailsLogged times in a
+// process, with the program and what was asked.
+void create_failed(const char* why, const Props& p, int32_t ret) {
+  static std::atomic<uint32_t> fails{0};
+  constexpr uint32_t kCreateFailsLogged = 32;
+  uint32_t n = ++fails;
+  if (n > kCreateFailsLogged) return;
+  const char* base = strrchr(g_exe_path, '/');
+  char fmt[5] = {static_cast<char>(p.pixel_format >> 24), static_cast<char>(p.pixel_format >> 16),
+                 static_cast<char>(p.pixel_format >> 8), static_cast<char>(p.pixel_format), 0};
+  for (char& c : fmt)
+    if (c && (c < 0x20 || c > 0x7e)) c = '?';
+  logf("ikernel: %s: IOSurface create refused (%s): %llux%llu fmt %#x '%s' planes %u size %#llx: %#x%s",
+       base ? base + 1 : g_exe_path, why, (unsigned long long)p.width, (unsigned long long)p.height,
+       p.pixel_format, fmt, p.plane_count, (unsigned long long)p.alloc_size, static_cast<uint32_t>(ret),
+       n == kCreateFailsLogged ? " (no more of these from this process)" : "");
+}
+
 int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::string& struct_in,
                const Props* props, std::vector<uint64_t>& out, std::vector<uint8_t>& struct_out) {
   switch (selector) {
@@ -340,8 +359,10 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
       if (!props) return kIOReturnBadArgument;
       // WebKit retries with a linear surface if the Apple lossless format
       // cannot be allocated. A successful allocation leaves its tiles blank.
-      if (props->pixel_format == 0x26773372 || props->pixel_format == 0x26623338)  // '&w3r', '&b38'
+      if (props->pixel_format == 0x26773372 || props->pixel_format == 0x26623338) {  // '&w3r', '&b38'
+        create_failed("compressed format, retried linear", *props, kIOReturnUnsupported);
         return kIOReturnUnsupported;
+      }
       Props p = *props;
       // WebKit's opaque w30r tiles stay blank on the Metal bridge. QuartzCore
       // copies these wide-color tiles as half-floats, so BGRA8 is too small.
@@ -351,7 +372,10 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
         p.bytes_per_row = 0;
         p.alloc_size = 0;
       }
-      if (!layout(p)) return kIOReturnBadArgument;
+      if (!layout(p)) {
+        create_failed("no layout", p, kIOReturnBadArgument);
+        return kIOReturnBadArgument;
+      }
       uint32_t id = 0;
       // In the surface RAM where the GPU's host has one with room; a file of its own otherwise.
       int ram_fd = -1;
@@ -368,9 +392,16 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
             break;
           }
       }
-      if (!id) return kIOReturnNoMemory;
+      if (!id) {
+        create_failed("surface table full", p, kIOReturnNoMemory);
+        return kIOReturnNoMemory;
+      }
       Local l;
-      if (!attach(id, p.alloc_size, true, &l, in_ram, ram_at)) { drop_global(id); return kIOReturnNoMemory; }
+      if (!attach(id, p.alloc_size, true, &l, in_ram, ram_at)) {
+        drop_global(id);
+        create_failed("cannot map its memory", p, kIOReturnNoMemory);
+        return kIOReturnNoMemory;
+      }
       uint64_t rid = 0x100001000ull + id;
       memcpy(reinterpret_cast<void*>(l.addr + kStRegistryId), &rid, 8);
       *reinterpret_cast<uint8_t*>(l.addr + kStDisplayable) = 1;
