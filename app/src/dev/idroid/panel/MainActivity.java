@@ -160,13 +160,55 @@ public final class MainActivity extends Activity {
         }
         int usage;
         switch (e.getKeyCode()) {
-            case KeyEvent.KEYCODE_VOLUME_UP: usage = PanelLink.USAGE_VOLUME_UP; break;
-            case KeyEvent.KEYCODE_VOLUME_DOWN: usage = PanelLink.USAGE_VOLUME_DOWN; break;
+            case KeyEvent.KEYCODE_VOLUME_UP:
+            case KeyEvent.KEYCODE_VOLUME_DOWN:
+                if (e.getRepeatCount() == 0 && (e.getAction() == KeyEvent.ACTION_DOWN || e.getAction() == KeyEvent.ACTION_UP))
+                    volumeKey(e.getKeyCode() == KeyEvent.KEYCODE_VOLUME_UP, e.getAction() == KeyEvent.ACTION_DOWN);
+                return true;
+            // A headset's or keyboard's media keys: the consumer page's, as an iPhone's accessories send them.
+            case KeyEvent.KEYCODE_HEADSETHOOK:
+            case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE: usage = PanelLink.USAGE_PLAY_PAUSE; break;
+            case KeyEvent.KEYCODE_MEDIA_PLAY: usage = PanelLink.USAGE_PLAY; break;
+            case KeyEvent.KEYCODE_MEDIA_PAUSE: usage = PanelLink.USAGE_PAUSE; break;
+            case KeyEvent.KEYCODE_MEDIA_NEXT: usage = PanelLink.USAGE_NEXT; break;
+            case KeyEvent.KEYCODE_MEDIA_PREVIOUS: usage = PanelLink.USAGE_PREVIOUS; break;
+            case KeyEvent.KEYCODE_VOLUME_MUTE: usage = PanelLink.USAGE_MUTE; break;
             default: return super.dispatchKeyEvent(e);
         }
         if (e.getRepeatCount() == 0 && (e.getAction() == KeyEvent.ACTION_DOWN || e.getAction() == KeyEvent.ACTION_UP))
             link.key(usage, e.getAction() == KeyEvent.ACTION_DOWN);
         return true;
+    }
+
+    // The volume keys are the iPhone's. Both held together are its screenshot: the side button
+    // with volume up (this device's power key is Android's, which no app is given). As the
+    // second goes down, iOS has volume down let go (with volume up and the side button it would
+    // be the emergency slider) and the side button pressed; as either comes up, the side button
+    // and volume up are let go, and nothing more is sent until both are up.
+    private boolean volUpHeld, volDownHeld, chord, iosVolUp, iosVolDown;
+
+    private void volumeKey(boolean up, boolean down) {
+        if (up) volUpHeld = down; else volDownHeld = down;
+        if (chord) {
+            if (!down && iosVolUp) {
+                link.key(PanelLink.USAGE_POWER, false);
+                link.key(PanelLink.USAGE_VOLUME_UP, false);
+                iosVolUp = false;
+            }
+            if (!volUpHeld && !volDownHeld) chord = false;
+            return;
+        }
+        if (down && volUpHeld && volDownHeld) {
+            chord = true;
+            if (iosVolDown) link.key(PanelLink.USAGE_VOLUME_DOWN, false);
+            iosVolDown = false;
+            if (!iosVolUp) link.key(PanelLink.USAGE_VOLUME_UP, true);
+            iosVolUp = true;
+            link.key(PanelLink.USAGE_POWER, true);
+            return;
+        }
+        link.key(up ? PanelLink.USAGE_VOLUME_UP : PanelLink.USAGE_VOLUME_DOWN, down);
+        if (up) iosVolUp = down; else iosVolDown = down;
     }
 
     @Override
@@ -250,6 +292,7 @@ public final class MainActivity extends Activity {
         mic.stop();
         sound.stop();
         link.stop();
+        volUpHeld = volDownHeld = chord = iosVolUp = iosVolDown = false;  // the new link's server has none down
         homeReady.stop();
         link = new PanelLink(panel);
         panel.setLink(link);
