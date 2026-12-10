@@ -22,6 +22,7 @@
 #include <objc/runtime.h>
 #include <stdio.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 static const char kFix[] = "/private/var/idroid/location";
 
@@ -141,15 +142,19 @@ int main(void) {
   @autoreleasepool {
     fprintf(stderr, "idroid-locationd: watching %s\n", kFix);
     dispatch_queue_t q = dispatch_queue_create("dev.idroid.location", DISPATCH_QUEUE_SERIAL);
-    dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, q);
-    // The app asks Android for a fix a second.
-    dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, 0), NSEC_PER_SEC, NSEC_PER_SEC / 4);
-    dispatch_source_set_event_handler(timer, ^{
-      @autoreleasepool {
-        deliver();
+    // The app asks Android for a fix a second. A sleeping thread, not a dispatch timer
+    // source: those never fired on the device (04fc150).
+    [NSThread detachNewThreadWithBlock:^{
+      fprintf(stderr, "idroid-locationd: polling\n");
+      for (;;) {
+        dispatch_sync(q, ^{
+          @autoreleasepool {
+            deliver();
+          }
+        });
+        sleep(1);
       }
-    });
-    dispatch_resume(timer);
+    }];
     dispatch_main();
   }
 }

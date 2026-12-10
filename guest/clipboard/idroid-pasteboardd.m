@@ -27,6 +27,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 static NSString* const kDir = @"/private/var/idroid/clipboard";
 static const size_t kMaxText = 1 << 20;  // a megabyte of text; more is not sent either way
@@ -190,17 +191,21 @@ int main(void) {
     read_image(@"to-ios-image", &g_in_image_seq);
     fprintf(stderr, "idroid-pasteboardd: watching %s\n", kDir.UTF8String);
     dispatch_queue_t q = dispatch_get_main_queue();
-    dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, q);
     // Not during the boot itself (the pasteboard server starts for this daemon's first ask,
-    // and a first boot runs on the CPU): from kStartDelay on, once a second.
-    dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, kStartDelay * (int64_t)NSEC_PER_SEC),
-                              NSEC_PER_SEC, NSEC_PER_SEC / 4);
-    dispatch_source_set_event_handler(timer, ^{
-      @autoreleasepool {
-        step();
+    // and a first boot runs on the CPU): from kStartDelay on, once a second. A sleeping
+    // thread, not a dispatch timer source: those never fired on the device (04fc150).
+    [NSThread detachNewThreadWithBlock:^{
+      sleep(kStartDelay);
+      fprintf(stderr, "idroid-pasteboardd: polling\n");
+      for (;;) {
+        dispatch_sync(q, ^{
+          @autoreleasepool {
+            step();
+          }
+        });
+        sleep(1);
       }
-    });
-    dispatch_resume(timer);
+    }];
     dispatch_main();
   }
 }

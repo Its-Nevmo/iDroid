@@ -62,16 +62,24 @@ bool idhost_read(const char* name, char* buf, size_t size) {
   return n > 0;
 }
 
+// A thread of its own that sleeps, then runs tick on the queue: not a dispatch timer source.
+// On the device (build 04fc150) no dispatch timer of this daemon ever fired (every module
+// that polls stayed at "starting", while BulletinBoard's callbacks came), and the clipboard
+// and location daemons' timers did not either; usleep is what every daemon's boot uses.
 void idhost_every(dispatch_queue_t queue, double interval, void (^tick)(void)) {
-  dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue);
-  uint64_t ns = (uint64_t)(interval * NSEC_PER_SEC);
-  dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, 0), ns, ns / 4);
-  dispatch_source_set_event_handler(timer, ^{
-    @autoreleasepool {
-      tick();
+  static int ticking;
+  useconds_t us = (useconds_t)(interval * 1e6);
+  [NSThread detachNewThreadWithBlock:^{
+    for (bool first = true;; first = false) {
+      dispatch_sync(queue, ^{
+        @autoreleasepool {
+          tick();
+        }
+      });
+      if (first && __sync_fetch_and_add(&ticking, 1) == 0) fprintf(stderr, "idroid-hostd: polling\n");
+      usleep(us);
     }
-  });
-  dispatch_resume(timer);  // never cancelled: it lives as long as the daemon
+  }];
 }
 
 void idhost_watch(dispatch_queue_t queue, const char* name, double interval, void (^changed)(const char* text)) {
