@@ -158,4 +158,16 @@
     <string name="update_available">有新版本 %1$s</string>
     <string name="update_failed">检查失败：%1$s</string>
 
+    <!-- iOS's files in Android's Files app (IosFiles). -->
+    <string name="files_root_files">我的 iPhone</string>
+    <string name="files_root_files_summary">iOS“文件”应用的存储</string>
+    <string name="files_root_mobile">iOS 用户文件夹</string>
+    <string name="files_root_mobile_summary">iOS 的全部用户数据：请谨慎修改</string>
+    <string name="send_folder">来自 Android</string>
+    <string name="send_no_files_app">请先在 iOS 中打开一次“文件”应用，然后重新发送。</string>
+    <string name="send_text_done">已复制到 iOS 剪贴板</string>
+    <string name="send_to_android_channel">来自 iOS 的文件</string>
+    <string name="send_to_android_received">已从 iOS 接收（Download/iOS）</string>
+    <!-- "Send to iOS" in Android's share sheet (SendActivity). -->
+    <string name="send_target">发送到 iOS</string>
 </resources>

@@ -427,6 +427,19 @@ func pruneLaunchdDoc(doc map[string]any) {
 
 // GuestFiles installs the bundled daemons in /usr/libexec before launchd starts.
 const installerJobKey = "/System/Library/LaunchDaemons/dev.idroid.installd.plist"
+const clipboardJobKey = "/System/Library/LaunchDaemons/dev.idroid.clipboard.plist"
+
+// clipboardJob runs the clipboard bridge (guest/clipboard) as the user whose pasteboard it is.
+func clipboardJob() map[string]any {
+	return map[string]any{
+		"Label":            "dev.idroid.clipboard",
+		"ProgramArguments": []any{"/usr/libexec/idroid-pasteboardd"},
+		"UserName":         "mobile",
+		"RunAtLoad":        true,
+		"KeepAlive":        true,
+		"ProcessType":      "Background",
+	}
+}
 const dnsJobKey = "/System/Library/LaunchDaemons/dev.idroid.dns.plist"
 const mdnsJobKey = "/System/Library/LaunchDaemons/com.apple.mDNSResponder.plist"
 
@@ -481,6 +494,20 @@ func ensureOwnJobs(root string) error {
 		delete(lds, dnsJobKey)
 		services[service] = true
 		changed = true
+	}
+	_, err = os.Stat(filepath.Join(root, "usr/libexec/idroid-pasteboardd"))
+	if err == nil {
+		if want := clipboardJob(); !reflect.DeepEqual(lds[clipboardJobKey], want) {
+			lds[clipboardJobKey] = want
+			changed = true
+		}
+	} else if os.IsNotExist(err) {
+		if lds[clipboardJobKey] != nil {
+			delete(lds, clipboardJobKey)
+			changed = true
+		}
+	} else {
+		return err
 	}
 	if !changed {
 		return nil

@@ -161,4 +161,16 @@
     <string name="update_available">Version %1$s is available</string>
     <string name="update_failed">Could not check: %1$s</string>
 
+    <!-- iOS's files in Android's Files app (IosFiles). -->
+    <string name="files_root_files">On My iPhone</string>
+    <string name="files_root_files_summary">iOS Files app storage</string>
+    <string name="files_root_mobile">iOS user folder</string>
+    <string name="files_root_mobile_summary">All of iOS\'s user data: change with care</string>
+    <string name="send_folder">From Android</string>
+    <string name="send_no_files_app">Open the Files app in iOS once first, then send again.</string>
+    <string name="send_text_done">Copied to iOS\'s clipboard</string>
+    <string name="send_to_android_channel">Files from iOS</string>
+    <string name="send_to_android_received">Received from iOS (Download/iOS)</string>
+    <!-- "Send to iOS" in Android's share sheet (SendActivity). -->
+    <string name="send_target">Send to iOS</string>
 </resources>

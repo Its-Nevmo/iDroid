@@ -92,5 +92,38 @@
                 <data android:mimeType="application/vnd.iphone" />
             </intent-filter>
         </activity>
+        <!-- Text and files shared to iOS: the clipboard, On My iPhone (SendActivity). -->
+        <activity
+            android:name=".SendActivity"
+            android:exported="true"
+            android:label="@string/send_target"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:noHistory="true">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
+        <!-- The image last copied in iOS, for the app Android's clipboard pastes it into (ClipImages). -->
+        <provider
+            android:name=".ClipImages"
+            android:authorities="dev.idroid.panel.clipimages"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+        <!-- iOS's files in Android's Files app and file pickers (IosFiles). -->
+        <provider
+            android:name=".IosFiles"
+            android:authorities="dev.idroid.panel.files"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
     </application>
 </manifest>

@@ -22,6 +22,7 @@ public final class MainActivity extends Activity {
     private AudioLink sound;
     private PanelView panel;
     private HomeReady homeReady;
+    private ClipLink clip;  // the clipboard, shared with iOS's
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -44,6 +45,7 @@ public final class MainActivity extends Activity {
         link = new PanelLink(panel);
         panel.setLink(link);
         homeReady = new HomeReady(this, panel);
+        clip = new ClipLink(this);
         setContentView(panel);
         if (android.os.Build.VERSION.SDK_INT >= 34) followBackGestures();
         else if (android.os.Build.VERSION.SDK_INT >= 33) takeBack();
@@ -132,6 +134,7 @@ public final class MainActivity extends Activity {
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (!hasFocus) return;
+        clip.focused();  // Android's clipboard is readable again, and may have changed
         WindowInsetsController c = getWindow().getInsetsController();
         if (c != null) {
             c.hide(WindowInsets.Type.systemBars());
@@ -155,10 +158,13 @@ public final class MainActivity extends Activity {
         link.start();
         sound = new AudioLink();
         sound.start();
+        clip.start();
+        SendToAndroid.start(this);  // what iOS puts in On My iPhone > Send to Android, in Download/iOS
     }
 
     @Override
     protected void onStop() {
+        clip.stop();
         sound.stop();
         link.stop();
         homeReady.stop();
