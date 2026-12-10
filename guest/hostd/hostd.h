@@ -30,7 +30,7 @@ void idhost_register(const IDHostModule* module);
     idhost_register(&m);                                                 \
   }
 
-// Says something in the daemon's log (stderr), prefixed with the module's name.
+// Says something in the daemon's log (stderr: kIDHostDir/hostd.log), prefixed with the module's name.
 void idhost_log(const char* module, const char* format, ...) __attribute__((format(printf, 2, 3)));
 
 // Replaces kIDHostDir/name with `text` whole. false (and errno) if it cannot.

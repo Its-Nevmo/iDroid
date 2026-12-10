@@ -38,6 +38,7 @@ extern char g_exe_path[1024];
 namespace idroid::proc {
 const char* g_guest_env[16];
 int g_nguest_env = 0;
+char g_camera_apps[256];
 const char* g_panel_env = nullptr;
 namespace {
 
@@ -107,6 +108,20 @@ Proc* by_host_pid(int32_t hp) {
 }
 
 // Copies a NULL-terminated guest string array into the host heap.
+// True when the comma-separated `list` names this program.
+bool names(const char* list, const char* gpath) {
+  const char* base = strrchr(gpath, '/');
+  base = base ? base + 1 : gpath;
+  size_t n = strlen(base);
+  for (const char* p = list; *p;) {
+    const char* e = strchr(p, ',');
+    size_t len = e ? static_cast<size_t>(e - p) : strlen(p);
+    if (len == n && strncmp(p, base, n) == 0) return true;
+    p += len + (e ? 1 : 0);
+  }
+  return false;
+}
+
 // True when --only names this program (or is not given).
 bool only_matches(const char* gpath) {
   if (!g_log_only[0]) return true;
@@ -122,9 +137,10 @@ bool only_matches(const char* gpath) {
   return false;
 }
 
-// The strings added to a program's environment, into `out` (room for 17): the --guest-env
+// The strings added to a program's environment, into `out` (room for 18): the --guest-env
 // ones, or none of them when --only names other programs (some daemons do not survive a
-// changed environment), and the panel's, which every program gets. Returns how many.
+// changed environment), the camera shim where --camera-apps names it, and the panel's, which
+// every program gets. Returns how many.
 int guest_env(const char* gpath, const char** out) {
   int n = 0;
   if (only_matches(gpath))
@@ -138,6 +154,7 @@ int guest_env(const char* gpath, const char** out) {
         replaced = strncmp(g_guest_env[i], g_guest_env[j], len) == 0;
       if (!replaced) out[n++] = g_guest_env[i];
     }
+  if (g_camera_apps[0] && names(g_camera_apps, gpath)) out[n++] = kCameraShimEnv;
   if (g_panel_env) out[n++] = g_panel_env;
   return n;
 }
@@ -459,7 +476,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
   (void)sigmask;
   bool setexec = flags & 0x40;
   char** argv = copy_strings(a[3]);
-  const char* added[17];
+  const char* added[18];
   const int nadded = guest_env(gpath, added);
   char** envp = copy_strings(a[4], added, nadded);
   if (!spawn_container[0] && envp) {
@@ -688,7 +705,7 @@ trap::Sys execve(trap::Ctx& c, const uint64_t* a) {
   char path_copy[1024];
   snprintf(path_copy, sizeof path_copy, "%s", gpath);
   char** argv = copy_strings(a[1]);
-  const char* added[17];
+  const char* added[18];
   const int nadded = guest_env(gpath, added);
   char** envp = copy_strings(a[2], added, nadded);
   // Other threads of the old image end with it (exec keeps only the calling thread).

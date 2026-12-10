@@ -467,15 +467,16 @@ func clipboardJob() map[string]any {
 const hostdJobKey = "/System/Library/LaunchDaemons/dev.idroid.hostd.plist"
 
 // hostdJob is the host bridges' daemon (guest/hostd): always running, as root, while the
-// app carries it.
+// app carries it. What its modules say goes to hostd.log beside their files.
 func hostdJob() map[string]any {
 	return map[string]any{
-		"Label":            "dev.idroid.hostd",
-		"ProgramArguments": []any{"/usr/libexec/idroid-hostd"},
-		"UserName":         "root",
-		"RunAtLoad":        true,
-		"KeepAlive":        true,
-		"ProcessType":      "Background",
+		"Label":             "dev.idroid.hostd",
+		"ProgramArguments":  []any{"/usr/libexec/idroid-hostd"},
+		"UserName":          "root",
+		"RunAtLoad":         true,
+		"KeepAlive":         true,
+		"ProcessType":       "Background",
+		"StandardErrorPath": "/private/var/idroid/hostd.log",
 	}
 }
 

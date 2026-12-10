@@ -64,13 +64,21 @@ public final class IosFiles extends DocumentsProvider {
         return true;
     }
 
+    static File mobile(Context c) {
+        return new File(Kernel.home(c), "root/private/var/mobile");
+    }
+
     private File mobile() {
-        return new File(Kernel.home(getContext()), "root/private/var/mobile");
+        return mobile(getContext());
     }
 
     /** The Files app's On My iPhone folder, null until iOS has made it. */
     private File localStorage() {
-        File[] groups = new File(mobile(), "Containers/Shared/AppGroup").listFiles();
+        return localStorage(getContext());
+    }
+
+    static File localStorage(Context c) {
+        File[] groups = new File(mobile(c), "Containers/Shared/AppGroup").listFiles();
         if (groups == null) return null;
         for (File g : groups) {
             File storage = new File(g, "File Provider Storage");
@@ -322,7 +330,7 @@ public final class IosFiles extends DocumentsProvider {
     }
 
     /** Readable and writable by everyone, as iOS's own files there: the umask makes it this user's alone. */
-    private static void shared(File f) {
+    static void shared(File f) {
         if (!f.setReadable(true, false) || !f.setWritable(true, false))
             Log.w(TAG, "cannot share " + f);
         if (f.isDirectory()) f.setExecutable(true, false);
