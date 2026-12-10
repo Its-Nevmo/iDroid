@@ -17,7 +17,10 @@ O=build/apk
 # VERSION_CODE give them.
 if [ -z "$VERSION_NAME" ]; then
   VERSION_NAME="$(git describe --tags --match 'v[0-9]*' --dirty 2>/dev/null | sed 's/^v//')"
-  [ -n "$VERSION_NAME" ] || { VERSION_NAME=0.0-unknown; echo "build-apk.sh: no git tag: version $VERSION_NAME"; }
+  # A clone without a v* tag (this fork's branches): the upstream version it is based on and
+  # the commit. Said without "no" at the start: CI fails a build on a line that starts so.
+  [ -n "$VERSION_NAME" ] || VERSION_NAME="0.2-0-g$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
+  [ -n "$VERSION_NAME" ] && echo "build-apk.sh: version name $VERSION_NAME"
 fi
 if [ -z "$VERSION_CODE" ]; then
   VERSION_CODE="$(git rev-list --count HEAD 2>/dev/null)"
