@@ -847,6 +847,43 @@ index d6945d81aca42b5bf05a4bca3d55ba9625e6efe9..463562a6ee7c7cd1eac198593ee87201
  #[test]
  fn a_zero_fill_fills_whole_words_and_copies_the_bytes_outside_them() {
      let fill = |fill: Option<(u64, u64)>, copies: &[(u64, u64)]| Plan {
+diff --git a/crates/metal2vulkan/src/lower/fragment/color.rs b/crates/metal2vulkan/src/lower/fragment/color.rs
+index 5e8a7a5ad142192542c45982b8524ace3c4eb94f..3cf553ecef96baafaa17dbd7cfa78810ae97dc12 100644
+--- a/crates/metal2vulkan/src/lower/fragment/color.rs
++++ b/crates/metal2vulkan/src/lower/fragment/color.rs
+@@ -73,7 +73,7 @@ use crate::air::abi::{AbiInt, ParamBinding, ParamRole};
+ use crate::air::ir::{ArgIdx, TypeId as AirTypeId, Value};
+ use crate::device::requirements::VkFeature;
+ use crate::error::{
+-    Attachment, Capability, DescriptorError, Error, Feature, FormatCause, MetalAnswer, Unsupported,
++    Attachment, DescriptorError, Error, Feature, FormatCause, MetalAnswer, Unsupported,
+ };
+ use crate::lower::arith::legal::{form_on, refuse_int64_interface, FloatFmt};
+ use crate::lower::arith::{narrow, ops, Form, Held};
+@@ -281,15 +281,20 @@ fn extended_unorm_read(
+         }));
+     }
+     let planes = crate::metal::format::second_plane(e.pixel_format).is_some();
+-    let plane = planes && form.lanes == 4 && reads_alpha_lane(cx, b.param);
++    let mut plane = planes && form.lanes == 4 && reads_alpha_lane(cx, b.param);
+     if plane && cx.inputs.arrayed_fetches.contains(&color) {
+         let refused = Unsupported::format_use(FormatCause::TwoPlaneAlphaRead);
+         return Err(refused.at_attachment(Attachment::Color(color)).into());
+     }
+     let looped = VkFeature::AttachmentFeedbackLoopLayout;
+     if plane && !cx.profile.fields().enabled.features.contains(&looped) {
+-        let refused = Unsupported::needs(Feature::FramebufferFetch, Capability::Feature(looped));
+-        return Err(refused.at_attachment(Attachment::Color(color)).into());
++        // iDroid: a device without the feedback loop cannot read the second (alpha) plane of
++        // the attachment it draws into. Read its destination alpha as opaque (Fields::Ten),
++        // keeping the RGB fetch, under the extended-range fetch note below, rather than refuse:
++        // Core Animation aborts backboardd on any refused pipeline (fixed_frag_lph_cpf,
++        // luma_boost_lph and inplace_copy_lph on the Adreno 750; fixed_frag_lph on the
++        // Mali-G925). Translucent effects over such a target can look different.
++        plane = false;
+     }
+     cx.precision.insert(PrecisionNote::ExtendedRangeFetch);
+     let io = &mut cx.families.stage_io.interface;
 diff --git a/crates/metal2vulkan/src/lower/fragment/mod.rs b/crates/metal2vulkan/src/lower/fragment/mod.rs
 index ef4c699d4d927c5fd86d7d0c1180601b786ffbc3..a31c87cbb803401bc1760b4bdca266acdacd310f 100644
 --- a/crates/metal2vulkan/src/lower/fragment/mod.rs
@@ -886,35 +923,3 @@ index ee6298998521e63469bd69ebe125d6f79957b6fc..db3fbc6d6d93a6175ab1fd710d38a4bc
          return Err(over(written.len() as u64));
      }
      Ok(())
-diff --git a/crates/metal2vulkan/src/lower/fragment/color.rs b/crates/metal2vulkan/src/lower/fragment/color.rs
-index 5e8a7a5ad142192542c45982b8524ace3c4eb94f..8ce22f52ba176b075cb6bf38f2a23e5b4c8ebeee 100644
---- a/crates/metal2vulkan/src/lower/fragment/color.rs
-+++ b/crates/metal2vulkan/src/lower/fragment/color.rs
-@@ -281,15 +281,24 @@ fn extended_unorm_read(
-         }));
-     }
-     let planes = crate::metal::format::second_plane(e.pixel_format).is_some();
--    let plane = planes && form.lanes == 4 && reads_alpha_lane(cx, b.param);
-+    let mut plane = planes && form.lanes == 4 && reads_alpha_lane(cx, b.param);
-     if plane && cx.inputs.arrayed_fetches.contains(&color) {
-         let refused = Unsupported::format_use(FormatCause::TwoPlaneAlphaRead);
-         return Err(refused.at_attachment(Attachment::Color(color)).into());
-     }
-     let looped = VkFeature::AttachmentFeedbackLoopLayout;
-     if plane && !cx.profile.fields().enabled.features.contains(&looped) {
--        let refused = Unsupported::needs(Feature::FramebufferFetch, Capability::Feature(looped));
--        return Err(refused.at_attachment(Attachment::Color(color)).into());
-+        // The O1 display compositor cannot sample the second plane while drawing.
-+        // Approximate its destination as opaque (Fields::Ten), keeping the RGB fetch.
-+        if cfg!(target_os = "android")
-+            && std::env::var("IDROID_MALI_PARTIAL").as_deref() == Ok("1")
-+            && cx.entry.ep.name.to_string().starts_with("fixed_frag_lph")
-+        {
-+            plane = false;
-+        } else {
-+            let refused = Unsupported::needs(Feature::FramebufferFetch, Capability::Feature(looped));
-+            return Err(refused.at_attachment(Attachment::Color(color)).into());
-+        }
-     }
-     cx.precision.insert(PrecisionNote::ExtendedRangeFetch);
-     let io = &mut cx.families.stage_io.interface;
