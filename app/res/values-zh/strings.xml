@@ -103,6 +103,7 @@
     <string name="seconds">不到一分钟</string>
 
     <string name="notification_channel">固件下载</string>
+    <string name="ios_notification_channel">iOS 通知</string>
     <string name="notification_title">正在下载 iOS 固件</string>
     <!-- 安装分享给 iDroid 或用它打开的 IPA 文件（InstallActivity、Installer）。 -->
     <string name="ipa_target">安装到 iOS</string>
@@ -112,4 +113,17 @@
     <string name="ipa_no_ios">请先在 iDroid 中完成 iOS 的设置。</string>
     <string name="ipa_no_space">存储空间不足：需要 %1$s，可用 %2$s。</string>
     <string name="ipa_read_failed">无法读取 %1$s。</string>
+    <!-- iOS's files in Android's Files app (IosFiles). -->
+    <string name="files_root_files">我的 iPhone</string>
+    <string name="files_root_files_summary">iOS“文件”应用的存储</string>
+    <string name="files_root_mobile">iOS 用户文件夹</string>
+    <string name="files_root_mobile_summary">iOS 的全部用户数据：请谨慎修改</string>
+    <!-- "Send to iOS" in Android's share sheet (SendActivity). -->
+    <string name="send_target">发送到 iOS</string>
+    <string name="send_text_done">已复制到 iOS 剪贴板</string>
+    <string name="send_no_files_app">请先在 iOS 中打开一次“文件”应用，然后重新发送。</string>
+    <string name="send_folder">来自 Android</string>
+    <plurals name="send_files_done">
+        <item quantity="other">%2$d 个文件中的 %1$d 个已放入“我的 iPhone › 来自 Android”</item>
+    </plurals>
 </resources>

@@ -26,9 +26,13 @@ public final class MainActivity extends Activity {
     private PanelLink link;
     private AudioLink sound;
     private MicLink mic;
+    private CameraLink camera;
     private PanelView panel;
     private HomeReady homeReady;
     private Location location;
+    private ClipLink clip;  // the clipboard, shared with iOS's
+    /** The host bridges in iOS's userland (guest/hostd); features register their files on it. */
+    private HostBridge host;
     private boolean askedLocation;  // once a showing: a refusal is not asked again until the next
 
     /** The phone's battery is this device's: each change goes to iOS over the panel link. */
@@ -74,6 +78,9 @@ public final class MainActivity extends Activity {
         homeReady = new HomeReady(this, panel);
         location = new Location(this);
         motion = new Motion(this);
+        clip = new ClipLink(this);
+        host = new HostBridge(this);
+        host.on(Brightness.FILE, new Brightness(this));  // iOS's brightness slider is this screen's
         android.widget.FrameLayout root = new android.widget.FrameLayout(this);
         root.setBackgroundColor(0xff000000);
         root.addView(panel);
@@ -158,8 +165,19 @@ public final class MainActivity extends Activity {
         }
         int usage;
         switch (e.getKeyCode()) {
-            case KeyEvent.KEYCODE_VOLUME_UP: usage = PanelLink.USAGE_VOLUME_UP; break;
-            case KeyEvent.KEYCODE_VOLUME_DOWN: usage = PanelLink.USAGE_VOLUME_DOWN; break;
+            case KeyEvent.KEYCODE_VOLUME_UP:
+            case KeyEvent.KEYCODE_VOLUME_DOWN:
+                if (e.getRepeatCount() == 0 && (e.getAction() == KeyEvent.ACTION_DOWN || e.getAction() == KeyEvent.ACTION_UP))
+                    volumeKey(e.getKeyCode() == KeyEvent.KEYCODE_VOLUME_UP, e.getAction() == KeyEvent.ACTION_DOWN);
+                return true;
+            // A headset's or keyboard's media keys: the consumer page's, as an iPhone's accessories send them.
+            case KeyEvent.KEYCODE_HEADSETHOOK:
+            case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE: usage = PanelLink.USAGE_PLAY_PAUSE; break;
+            case KeyEvent.KEYCODE_MEDIA_PLAY: usage = PanelLink.USAGE_PLAY; break;
+            case KeyEvent.KEYCODE_MEDIA_PAUSE: usage = PanelLink.USAGE_PAUSE; break;
+            case KeyEvent.KEYCODE_MEDIA_NEXT: usage = PanelLink.USAGE_NEXT; break;
+            case KeyEvent.KEYCODE_MEDIA_PREVIOUS: usage = PanelLink.USAGE_PREVIOUS; break;
+            case KeyEvent.KEYCODE_VOLUME_MUTE: usage = PanelLink.USAGE_MUTE; break;
             default: return super.dispatchKeyEvent(e);
         }
         if (e.getRepeatCount() == 0 && (e.getAction() == KeyEvent.ACTION_DOWN || e.getAction() == KeyEvent.ACTION_UP))
@@ -167,10 +185,42 @@ public final class MainActivity extends Activity {
         return true;
     }
 
+    // The volume keys are the iPhone's. Both held together are its screenshot: the side button
+    // with volume up (this device's power key is Android's, which no app is given). As the
+    // second goes down, iOS has volume down let go (with volume up and the side button it would
+    // be the emergency slider) and the side button pressed; as either comes up, the side button
+    // and volume up are let go, and nothing more is sent until both are up.
+    private boolean volUpHeld, volDownHeld, chord, iosVolUp, iosVolDown;
+
+    private void volumeKey(boolean up, boolean down) {
+        if (up) volUpHeld = down; else volDownHeld = down;
+        if (chord) {
+            if (!down && iosVolUp) {
+                link.key(PanelLink.USAGE_POWER, false);
+                link.key(PanelLink.USAGE_VOLUME_UP, false);
+                iosVolUp = false;
+            }
+            if (!volUpHeld && !volDownHeld) chord = false;
+            return;
+        }
+        if (down && volUpHeld && volDownHeld) {
+            chord = true;
+            if (iosVolDown) link.key(PanelLink.USAGE_VOLUME_DOWN, false);
+            iosVolDown = false;
+            if (!iosVolUp) link.key(PanelLink.USAGE_VOLUME_UP, true);
+            iosVolUp = true;
+            link.key(PanelLink.USAGE_POWER, true);
+            return;
+        }
+        link.key(up ? PanelLink.USAGE_VOLUME_UP : PanelLink.USAGE_VOLUME_DOWN, down);
+        if (up) iosVolUp = down; else iosVolDown = down;
+    }
+
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (!hasFocus) return;
+        clip.focused();  // Android's clipboard is readable again, and may have changed
         WindowInsetsController c = getWindow().getInsetsController();
         if (c != null) {
             c.hide(WindowInsets.Type.statusBars());
@@ -200,7 +250,13 @@ public final class MainActivity extends Activity {
         sound.start();
         mic = new MicLink(this);  // records only while iOS takes input, and only if permitted
         mic.start();
+        // Opens the camera only while a guest program asks for frames; asks for the permission then.
+        startCamera();
         if (Location.permitted(this)) location.start(this);
+        clip.start();
+        host.start();
+        followNightMode();
+        Notifications.start(this, true);  // iOS's notifications go to the shade while it is not shown
         // Asked once a showing, together: a refusal is not asked again until the next.
         java.util.ArrayList<String> ask = new java.util.ArrayList<>();
         if (!Location.permitted(this) && !askedLocation) {  // iOS's apps get this device's location (Location)
@@ -212,28 +268,61 @@ public final class MainActivity extends Activity {
             askedMic = true;
             ask.add(android.Manifest.permission.RECORD_AUDIO);
         }
+        if (!Notifications.permitted(this) && !askedNotifications) {  // and the shade (Notifications)
+            askedNotifications = true;
+            ask.add(android.Manifest.permission.POST_NOTIFICATIONS);
+        }
         if (!ask.isEmpty()) requestPermissions(ask.toArray(new String[0]), LOCATION_REQUEST);
     }
 
     private boolean askedMic;
     private Motion motion;
+    private boolean askedNotifications;
 
     private static final int LOCATION_REQUEST = 1;
+    private static final int CAMERA_REQUEST = 2;
+
+    private void startCamera() {
+        camera = new CameraLink(this, () -> runOnUiThread(() ->
+                requestPermissions(new String[] {android.Manifest.permission.CAMERA}, CAMERA_REQUEST)));
+        camera.start();
+    }
 
     @Override
     public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
         if (request == LOCATION_REQUEST && Location.permitted(this)) location.start(this);
+        if (request == CAMERA_REQUEST && CameraLink.permitted(this) && camera != null) {
+            camera.stop();  // a new connection hears the guest's ask again, now with the permission
+            startCamera();
+        }
+    }
+
+    /** iOS's appearance follows Android's night mode (guest/hostd/appearance.m). */
+    private void followNightMode() {
+        int night = getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
+        host.write("appearance", night == android.content.res.Configuration.UI_MODE_NIGHT_YES ? "1 dark\n" : "1 light\n");
+    }
+
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration config) {
+        super.onConfigurationChanged(config);
+        followNightMode();  // the activity is not made again for it: configChanges has uiMode
     }
 
     @Override
     protected void onStop() {
         motion.stop();
         location.stop();
+        clip.stop();
+        host.stop();
+        Notifications.shown(false);
         unregisterReceiver(battery);
+        camera.stop();
         mic.stop();
         sound.stop();
         link.stop();
+        volUpHeld = volDownHeld = chord = iosVolUp = iosVolDown = false;  // the new link's server has none down
         homeReady.stop();
         link = new PanelLink(panel);
         panel.setLink(link);

@@ -33,6 +33,9 @@ final class PanelLink {
     static final int DOWN = 0, MOVE = 1, UP = 2;
     /** HID consumer page usages of the phone's buttons. */
     static final int USAGE_POWER = 0x30, USAGE_VOLUME_UP = 0xE9, USAGE_VOLUME_DOWN = 0xEA;
+    // Media keys of the consumer page (HID Usage Tables, 15).
+    static final int USAGE_PLAY = 0xB0, USAGE_PAUSE = 0xB1, USAGE_NEXT = 0xB5, USAGE_PREVIOUS = 0xB6,
+            USAGE_PLAY_PAUSE = 0xCD, USAGE_MUTE = 0xE2;
 
     interface Listener {
         /** A frame: width * height RGBA pixels in `pixels` (valid until the call returns). */

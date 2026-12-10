@@ -79,6 +79,7 @@ scripts/build.sh            # ikernel                -> build/android/ikernel
 scripts/build-audio.sh      # the speaker's driver   -> build/guest-audio
 scripts/build-dns.sh        # DNS for Network.framework -> build/guest-dns
 scripts/build-location.sh   # Android's location for locationd -> build/guest-location
+scripts/build-hostd.sh      # the host bridges' daemon -> build/guest-hostd
 scripts/build-installer.sh  # the IPA installer      -> build/guest-installer
 scripts/build-apk.sh        # the Android app        -> build/apk/idroid.apk
 ```
@@ -152,6 +153,16 @@ installed in iOS and shows on the last Home Screen page. `Installer.java` unpack
 Only apps whose code is not encrypted run: an App Store download is encrypted, a build of
 one's own is not.
 
+iOS's files show in Android's Files app and in every app's file picker, under iDroid
+(`IosFiles.java`, a documents provider, as Twoyi shows its guest's storage): "On My iPhone",
+the storage of iOS's Files app, once that app has been opened, and "iOS user folder",
+`/private/var/mobile`. Files copied there from Android show in iOS's Files app under On My
+iPhone (pull down to refresh), and iOS's files can be opened, shared or saved from Android.
+
+Text copied in Android can be pasted in iOS and the other way round: `ClipLink.java` and
+the clipboard bridge in iOS (`guest/clipboard`, the launchd job `dev.idroid.clipboard`) pass
+it through two files in `/private/var/idroid/clipboard`.
+
 iOS's log: `adb shell run-as dev.idroid.panel cat files/ikernel.log`.
 
 ## Development
@@ -193,6 +204,7 @@ where logs are within reach and any `ikernel` option can be given:
 | `--panel-port N` | the panel link's port (0: none) |
 | `--scratch DIR` | where this run keeps its own state (the shared arena), for a guest run beside a booted system on the same root |
 | `--gpu SOCKET`, `--gpu-not PROG`, `--gpu-record FILE` | hardware rendering: the GPU's host to carry Metal out ([gpu/README.md](gpu/README.md)); programs that get no GPU; answers from a device's record with no host |
+| `--camera-apps PROG,…` | insert the camera shim into these programs (experimental, [docs/camera.md](docs/camera.md)); none by default |
 | `--refresh HZ` | the panel's refresh rate (60): how often Core Animation draws at most, and what the app asks this phone's screen for |
 | `--no-motion`, `--no-rotation` | no accelerometer, gyroscope or orientation sensor (the app sends none either); or the sensors without the orientation sensor, so iOS stays portrait |
 
@@ -213,6 +225,33 @@ in the root. The `idroid-locationd` daemon (`guest/location`) hands each new fix
 locationd as a simulated location (`CLSimulationManager`, the interface of Xcode's Simulate
 Location), and turns Location Services on. locationd, otherwise disabled, is brought back,
 on demand, only where the app carries that daemon. Experimental: not yet tested on a device.
+
+**The camera** is experimental: this device's camera reaches iOS's side as NV12 frames on
+`/dev/idroid-camera` (ikernel's camera link, the app's `CameraLink`), opened only while a
+guest program asks. Nothing of iOS's own camera stack reads them yet; a probe proves the
+path on a device. [docs/camera.md](docs/camera.md) says how, and why the Camera app is
+further off.
+**Host bridges in iOS's userland** run in one daemon, `idroid-hostd` (`guest/hostd`), one
+module a feature. A module and the app (`HostBridge.java`) talk through small one-line files
+in `/private/var/idroid` in the root: the app sees what iOS writes at once (inotify), and the
+daemon picks up what the app writes within a second. The daemon runs, as root, only where
+the app carries it.
+
+**Dark mode** follows Android's: the app writes `1 dark` or `1 light` to
+`/private/var/idroid/appearance` when it shows and when Android's night mode changes, and
+the `appearance` module of `idroid-hostd` sets iOS's Light/Dark switch to match
+(`UISUserInterfaceStyleMode`). Experimental: not yet tested on a device.
+
+**Brightness** is iOS's: the `brightness` module of `idroid-hostd` reads the brightness
+iOS keeps (`BKSDisplayBrightnessGetCurrent`) twice a second and writes it to
+`/private/var/idroid/brightness` when it changes; the app sets its window's brightness to it
+while iOS is on the screen (never below 2%). Experimental: not yet tested on a device.
+
+**Notifications** iOS shows on the phone itself (alarms, timers, reminders, apps' local
+notifications; there is no push) go to Android's shade while iOS is not on the screen: the
+`notifications` module of `idroid-hostd` observes BulletinBoard (`BBObserver`) and writes the
+last ones to `/private/var/idroid/notifications`, and the app posts what is new, with the
+notification permission. Experimental: not yet tested on a device.
 
 **The panel link** (`kernel/hostlink.h`) is how the screen leaves `ikernel`: a TCP socket
 on 127.0.0.1:27042 served by the process that owns the framebuffer (backboardd). Frames

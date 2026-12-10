@@ -51,6 +51,19 @@
 // with no header. The guest reads it from the device in records of kMicRecordBytes; one the
 // guest has no room for is lost. The process that opens the device (audiomxd) serves the
 // socket.
+//
+// The camera ends at a fourth socket, on the port after the microphone's (experimental, see
+// docs/camera.md). A guest program opens /dev/idroid-camera and writes 8-byte records to it:
+// u8 on, u8 facing (0 back, 1 front), u16 width, u16 height, u16 frames a second. The
+// socket's client gets each change as u32 'IDCC', u32 on, u32 facing, u32 width, u32 height,
+// u32 fps (and the current state as it connects); while on, it sends frames, each a 24-byte
+// header, u32 'IDCF', u32 width, u32 height, u32 format (kCameraNV12), u64 nanoseconds of
+// CLOCK_MONOTONIC when the sensor took it, then width * height * 3 / 2 bytes of NV12 (the
+// luma plane, then interleaved Cb Cr at half size), in the sensor's orientation. The guest
+// reads each frame from the device as the same 24-byte header in one record, then the
+// pixels in records of at most kCameraChunk bytes. A frame the guest has no room for loses
+// its remaining records: a header that comes before a frame is whole starts a new one. The
+// process that opens the device serves the socket.
 #pragma once
 #include <cstdint>
 
@@ -122,5 +135,13 @@ inline constexpr char kMicDevice[] = "/dev/idroid-mic";
 inline constexpr uint32_t kMicRate = 48000, kMicChannels = 2;
 inline constexpr uint32_t kMicRecordBytes = kMicRate / 100 * kMicChannels * 2;  // 10 ms
 int mic_open(bool cloexec);
+
+// Opens the camera (kCameraDevice in devfs): the control records to write, the frames' records
+// to read. Neither waits. -1 with errno on failure.
+inline constexpr char kCameraDevice[] = "/dev/idroid-camera";
+inline constexpr uint32_t kCameraNV12 = 0;
+inline constexpr uint32_t kCameraChunk = 32768;
+inline constexpr uint32_t kCameraMaxSide = 4096;
+int camera_open(bool cloexec);
 
 }  // namespace idroid::hostlink

@@ -105,6 +105,7 @@
     <string name="seconds">under a minute</string>
 
     <string name="notification_channel">Firmware download</string>
+    <string name="ios_notification_channel">iOS notifications</string>
     <string name="notification_title">Downloading the iOS firmware</string>
     <!-- Installing an IPA file shared to iDroid or opened with it (InstallActivity, Installer). -->
     <string name="ipa_target">Install in iOS</string>
@@ -114,4 +115,18 @@
     <string name="ipa_no_ios">Set up iOS in iDroid first.</string>
     <string name="ipa_no_space">Not enough storage: %1$s needed, %2$s free.</string>
     <string name="ipa_read_failed">Could not read %1$s.</string>
+    <!-- iOS's files in Android's Files app (IosFiles). -->
+    <string name="files_root_files">On My iPhone</string>
+    <string name="files_root_files_summary">iOS Files app storage</string>
+    <string name="files_root_mobile">iOS user folder</string>
+    <string name="files_root_mobile_summary">All of iOS\'s user data: change with care</string>
+    <!-- "Send to iOS" in Android's share sheet (SendActivity). -->
+    <string name="send_target">Send to iOS</string>
+    <string name="send_text_done">Copied to iOS\'s clipboard</string>
+    <string name="send_no_files_app">Open the Files app in iOS once first, then send again.</string>
+    <string name="send_folder">From Android</string>
+    <plurals name="send_files_done">
+        <item quantity="one">%1$d of %2$d files in On My iPhone › From Android</item>
+        <item quantity="other">%1$d of %2$d files in On My iPhone › From Android</item>
+    </plurals>
 </resources>
