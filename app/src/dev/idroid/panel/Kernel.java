@@ -69,6 +69,18 @@ final class Kernel {
                 : Gpu.start(c, home);  // hardware rendering, where the GPU's host starts
         gpu = !hardware.isEmpty();
         cmd.addAll(hardware);
+        if (hardware.isEmpty()) {
+            // Drawn on the CPU, going Home from an app can abort backboardd ("found !=
+            // slist->end ()", push_surface, ogl-context.cpp, under
+            // CA::OGL::AsynchronousNode::retain_surface), and SpringBoard starts again. It
+            // depends on timing: a Pixel 6 whose shared cache traps on few PAC instructions
+            // aborts every time, the same phone kept busy does not. Without Core Animation's
+            // asynchronous layers the path is not taken. Like the GPU's options this is a
+            // --guest-env: one of ikernel's 16, not given to the programs --only leaves out,
+            // and replaced by a later one of the same name in ikernel.args.
+            cmd.add("--guest-env");
+            cmd.add("CA_DISABLE_ASYNCHRONOUS=1");
+        }
         java.util.List<String> args = lines(new File(home, "ikernel.args"));
         if (GuestFiles.isOff(new File(home, "root"), "camera")) {  // guest-off: no camera shim
             int at = args.indexOf("--camera-apps");
