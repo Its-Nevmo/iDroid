@@ -33,11 +33,10 @@ final class FirmwareInstall {
      * like): the System volume and the cryptex are what take the time. The two sizes are
      * this firmware's (FirmwareDownload's build).
      */
-    private static final String[] STEPS = {"verify", "system", "cryptex", "cache", "registry", "data"};
-    private static final long[] WEIGHTS = {10_804_578_672L, 14_487_942_246L, 7_641_786_443L, 1_500_000_000L, 10_000_000L, 300_000_000L};
+    private static final String[] STEPS = {"system", "cryptex", "cache", "registry", "data"};
+    private static final long[] WEIGHTS = {14_487_942_246L, 7_641_786_443L, 1_500_000_000L, 10_000_000L, 300_000_000L};
     static final long TOTAL;
-    static long total() { return localMode ? TOTAL : TOTAL - WEIGHTS[0]; }
-    private static volatile boolean localMode;
+    static long total() { return TOTAL; }
     static {
         long t = 0;
         for (long w : WEIGHTS) t += w;
@@ -68,7 +67,6 @@ final class FirmwareInstall {
     FirmwareInstall(Context c, Uri local) {
         context = c.getApplicationContext();
         this.local = local;
-        localMode = local != null;
     }
 
     static File staging(Context c) {
@@ -130,7 +128,7 @@ final class FirmwareInstall {
                         long a = Long.parseLong(w[1]), t = Long.parseLong(w[2].split(" ")[0]);
                         long weight = WEIGHTS[status.step];
                         // Unpacking reports bytes written (and files); the others "n of t".
-                        long part = status.step <= 2 ? Math.min(a, weight) : (t > 0 ? (long) (weight * ((double) a / t)) : 0);
+                        long part = status.step <= 1 ? Math.min(a, weight) : (t > 0 ? (long) (weight * ((double) a / t)) : 0);
                         status.done = base + part;
                     } else if (w[0].equals("error")) {
                         lastError = line.substring(6);

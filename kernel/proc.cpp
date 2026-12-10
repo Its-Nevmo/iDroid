@@ -148,7 +148,7 @@ int guest_env(const char* gpath, const char** out) {
       // A later --guest-env of the same name replaces this one (ikernel.args, which follows
       // the app's options, overrides them): a guest's getenv finds the first of a name.
       const char* eq = strchr(g_guest_env[i], '=');
-      size_t len = eq ? static_cast<size_t>(eq - g_guest_env[i]) + 1 : strlen(g_guest_env[i]);
+      size_t len = eq ? static_cast<size_t>(eq - g_guest_env[i]) + 1 : strlen(g_guest_env[i]) + 1;
       bool replaced = false;
       for (int j = i + 1; j < g_nguest_env && !replaced; ++j)
         replaced = strncmp(g_guest_env[i], g_guest_env[j], len) == 0;

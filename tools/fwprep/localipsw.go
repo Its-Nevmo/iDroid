@@ -7,19 +7,18 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"time"
 )
 
-const localIPSWSize int64 = 11435790353
-
+// The members install reads, the device tree first; the images are read in place, so
+// they must be stored, not compressed.
 var localMembers = []struct {
 	name   string
 	size   uint64
 	stored bool
 }{
-	{"Firmware/all_flash/DeviceTree.d27ap.im4p", 51568, false},
-	{"141-09773-235.dmg.aea", 2415919104, true},
-	{"141-10327-223.dmg.aea", 8388608000, true},
+	{deviceTreeDir + deviceTree, deviceTreeSize, false},
+	{cryptexImage, cryptexSize, true},
+	{systemImage, systemSize, true},
 }
 
 type localIPSW struct {
@@ -33,8 +32,8 @@ func openLocalIPSW(f *os.File) (*localIPSW, error) {
 	if err != nil {
 		return nil, fmt.Errorf("local IPSW must be seekable: %w", err)
 	}
-	if size != localIPSWSize {
-		return nil, fmt.Errorf("wrong IPSW size: %d (expected %d)", size, localIPSWSize)
+	if size != ipswSize {
+		return nil, fmt.Errorf("wrong IPSW size: %d (expected %d)", size, ipswSize)
 	}
 	return parseLocalIPSW(f, size)
 }
@@ -91,44 +90,4 @@ func (a *localIPSW) tree() ([]byte, error) {
 		return nil, fmt.Errorf("device tree size mismatch")
 	}
 	return b, nil
-}
-func (a *localIPSW) verify(progress func(int64, int64)) error {
-	var done, total int64
-	for _, m := range localMembers {
-		total += int64(m.size)
-	}
-	buf := make([]byte, 4<<20)
-	last := time.Now()
-	for _, m := range localMembers {
-		r, err := a.members[m.name].Open()
-		if err != nil {
-			return err
-		}
-		var count int64
-		for {
-			n, e := r.Read(buf)
-			count += int64(n)
-			done += int64(n)
-			if count > int64(m.size) {
-				r.Close()
-				return fmt.Errorf("oversized member %s", m.name)
-			}
-			if progress != nil && (done == total || time.Since(last) >= 500*time.Millisecond) {
-				progress(done, total)
-				last = time.Now()
-			}
-			if e == io.EOF {
-				break
-			}
-			if e != nil {
-				r.Close()
-				return fmt.Errorf("CRC/read %s: %w", m.name, e)
-			}
-		}
-		r.Close()
-		if count != int64(m.size) {
-			return fmt.Errorf("short member %s", m.name)
-		}
-	}
-	return nil
 }

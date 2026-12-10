@@ -48,9 +48,6 @@ func TestLocalIPSW(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if e = a.verify(nil); e != nil {
-		t.Fatal(e)
-	}
 	tree, e := a.tree()
 	if e != nil || string(tree) != "abc" {
 		t.Fatal(tree, e)
@@ -66,10 +63,11 @@ func TestLocalIPSW(t *testing.T) {
 	if _, e = r.ReadAt(b, 3); e != io.EOF {
 		t.Fatal(e)
 	}
-	off, _ := a.members[localMembers[1].name].DataOffset()
-	raw[off] ^= 1
-	if e = a.verify(nil); e == nil {
-		t.Fatal("corruption accepted")
+	// Corrupt the device tree CRC in the central directory, not an AEA member:
+	// AEA integrity is checked by the decryptor during installation.
+	a.members[localMembers[0].name].CRC32 ^= 1
+	if _, e = a.tree(); e == nil {
+		t.Fatal("device tree CRC corruption accepted")
 	}
 	for _, bad := range [][]byte{build(true, false), build(false, true)} {
 		if _, e = parseLocalIPSW(bytes.NewReader(bad), int64(len(bad))); e == nil {

@@ -12,11 +12,17 @@ import (
 	"github.com/blacktop/go-plist"
 )
 
-// The IPSW's members the app downloads (FirmwareDownload.java).
+// The IPSW and the members of it the app downloads, with their sizes unpacked: as in
+// FirmwareDownload.java, which changes with them (it has the device tree's packed size).
 const (
-	systemImage  = "141-10327-223.dmg.aea"
-	cryptexImage = "141-09773-235.dmg.aea"
-	deviceTree   = "DeviceTree.d27ap.im4p"
+	ipswSize       = 11435790353
+	systemImage    = "141-10327-223.dmg.aea"
+	systemSize     = 8388608000
+	cryptexImage   = "141-09773-235.dmg.aea"
+	cryptexSize    = 2415919104
+	deviceTree     = "DeviceTree.d27ap.im4p"
+	deviceTreeDir  = "Firmware/all_flash/" // in the IPSW; the download keeps the base name
+	deviceTreeSize = 51568
 )
 
 // install makes a root ikernel boots out of the downloaded members, in `root`, which must
@@ -39,7 +45,6 @@ func install(args []string) error {
 		if err := os.MkdirAll(*firmware, 0700); err != nil {
 			return err
 		}
-		step("verify")
 		source := os.Stdin
 		if *socket != "" {
 			var err error
@@ -51,9 +56,6 @@ func install(args []string) error {
 		}
 		archive, err := openLocalIPSW(source)
 		if err != nil {
-			return err
-		}
-		if err := archive.verify(func(n, total int64) { fmt.Printf("progress %d %d\n", n, total) }); err != nil {
 			return err
 		}
 		tree, err := archive.tree()
@@ -103,7 +105,7 @@ func install(args []string) error {
 	}
 
 	step("cache")
-	if err := prepareCache(filepath.Join(*root, "private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld"),
+	if err := prepareCache(filepath.Join(*root, "private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld"), HostOptions(),
 		func(done, total int) { fmt.Printf("progress %d %d\n", done, total) }); err != nil {
 		return fmt.Errorf("shared cache: %w", err)
 	}
