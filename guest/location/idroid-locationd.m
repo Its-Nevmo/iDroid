@@ -40,6 +40,14 @@ static const char kFix[] = "/private/var/idroid/location";
 
 static NSObject* g_simulation;
 static long long g_seq = -1;
+static CLLocation* g_last;      // the fix locationd simulates now
+static NSDate* g_last_at;
+
+// A fix replaces the simulated one only when it has moved, or the one simulated has aged:
+// every replacement stops and restarts locationd's simulation, which its clients see as the
+// location going away and coming back, and Android gives a fix a second.
+static const CLLocationDistance kMinMove = 25;  // metres
+static const NSTimeInterval kMaxAge = 60;       // seconds
 
 static NSObject* simulation(void) {
   if (g_simulation) return g_simulation;
@@ -93,6 +101,13 @@ static void deliver(void) {
     return;
   }
   CLLocationCoordinate2D where = CLLocationCoordinate2DMake(v[0], v[1]);
+  if (g_last) {
+    CLLocation* here = [[CLLocation alloc] initWithLatitude:v[0] longitude:v[1]];
+    if ([here distanceFromLocation:g_last] < kMinMove && -[g_last_at timeIntervalSinceNow] < kMaxAge) {
+      g_seq = seq;  // the same place: locationd keeps what it has
+      return;
+    }
+  }
   CLLocation* fix = [[CLLocation alloc] initWithCoordinate:where
                                                   altitude:v[2]
                                         horizontalAccuracy:v[3] >= 0 ? v[3] : 65
@@ -108,6 +123,8 @@ static void deliver(void) {
   [sim startLocationSimulation];
   if (g_seq < 0) fprintf(stderr, "idroid-locationd: first fix delivered (seq %lld)\n", seq);
   g_seq = seq;
+  g_last = fix;
+  g_last_at = [NSDate date];
 }
 
 int main(void) {
