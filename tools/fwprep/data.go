@@ -48,6 +48,8 @@ func prepareData(root, ikernel string, lockscreen bool) error {
 	if err := os.Symlink("/usr/share/zoneinfo/UTC", localtime); err != nil {
 		return err
 	}
+	// `fwprep locale` (locale.go) writes Android's language and the rest again at the next boot.
+	os.Remove(filepath.Join(root, localeStamp))
 
 	if err := makeDisk(root, ikernel); err != nil {
 		return err
