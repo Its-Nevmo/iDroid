@@ -53,11 +53,17 @@ echo "build-apk-java.sh: $AAPT2, $D8, $JAR, over $BASE"
 # The code: Java 8's bytecode, as the app's own build makes it. A platform's android.jar has
 # the JDK's classes too and is the boot class path; one assembled from elsewhere may not, and
 # then javac's own (--release 8) stands in, the platform's classes on the class path.
-JAVAC=(-nowarn --release 8 -classpath "$JAR")
-if unzip -l "$JAR" 2>/dev/null | grep -q 'java/lang/invoke/MethodHandles\.class'; then
-    JAVAC=(-nowarn -source 8 -target 8 -bootclasspath "$JAR")
+# A platform's android.jar is the boot class path, as the app's own build has it -- but its
+# LambdaMetafactory is a stub without metafactory (AGP brings core-lambda-stubs.jar for
+# that), and Java 8's lambdas do not compile against it. Where javac refuses, its own Java 8
+# classes stand in, and the platform's are on the class path.
+if ! javac -nowarn -source 8 -target 8 -bootclasspath "$JAR" -d "$WORK/classes" \
+        $(find "$REPO/app/src" "$WORK/gen" -name '*.java') 2>"$WORK/javac.log"; then
+    echo "build-apk-java.sh: the boot class path refused Java 8's lambdas ($WORK/javac.log): --release 8" >&2
+    rm -rf "$WORK/classes"; mkdir -p "$WORK/classes"
+    javac -nowarn --release 8 -classpath "$JAR" -d "$WORK/classes" \
+        $(find "$REPO/app/src" "$WORK/gen" -name '*.java')
 fi
-javac "${JAVAC[@]}" -d "$WORK/classes" $(find "$REPO/app/src" "$WORK/gen" -name '*.java')
 
 if ! "$D8" --min-api 26 --lib "$JAR" --output "$WORK/dex" \
         $(find "$WORK/classes" -name '*.class') 2>"$WORK/d8.log"; then
