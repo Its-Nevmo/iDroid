@@ -252,6 +252,14 @@ notifications; there is no push) go to Android's shade while iOS is not on the s
 last ones to `/private/var/idroid/notifications`, and the app posts what is new, with the
 notification permission. Experimental: not yet tested on a device.
 
+**Haptics** are experimental: the speaker's driver also gives the audio server a haptic
+actuator, an output device named "Haptics" that is never a default. What is played to it is
+reduced to a strength per IO cycle and written to `/dev/idroid-haptic`; ikernel's haptic link
+(127.0.0.1:27046) hands it to the app, which runs this device's vibrator as touch feedback
+(Android's touch-vibration setting applies). Whether iOS's audio server plays haptics to such
+a device is what a device's log tells: `adb shell run-as dev.idroid.panel grep haptic
+files/ikernel.log`.
+
 **The panel link** (`kernel/hostlink.h`) is how the screen leaves `ikernel`: a TCP socket
 on 127.0.0.1:27042 served by the process that owns the framebuffer (backboardd). Frames
 (when the picture changes, at most 30 a second) and the panel's power state go out;

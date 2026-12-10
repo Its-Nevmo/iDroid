@@ -26,6 +26,7 @@ public final class MainActivity extends Activity {
     private PanelLink link;
     private AudioLink sound;
     private MicLink mic;
+    private HapticLink haptics;  // iOS's haptic actuator is this device's vibrator
     private CameraLink camera;
     private PanelView panel;
     private HomeReady homeReady;
@@ -248,6 +249,8 @@ public final class MainActivity extends Activity {
         sound.start();
         mic = new MicLink(this);  // records only while iOS takes input, and only if permitted
         mic.start();
+        haptics = new HapticLink(this);
+        haptics.start();
         // Opens the camera only while a guest program asks for frames; asks for the permission then.
         startCamera();
         if (Location.permitted(this)) location.start(this);
@@ -316,6 +319,7 @@ public final class MainActivity extends Activity {
         unregisterReceiver(battery);
         camera.stop();
         mic.stop();
+        haptics.stop();
         sound.stop();
         link.stop();
         volUpHeld = volDownHeld = chord = iosVolUp = iosVolDown = false;  // the new link's server has none down
