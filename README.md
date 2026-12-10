@@ -253,6 +253,12 @@ notifications; there is no push) go to Android's shade while iOS is not on the s
 last ones to `/private/var/idroid/notifications`, and the app posts what is new, with the
 notification permission. Experimental: not yet tested on a device.
 
+**Silent mode, Low Power Mode and Do Not Disturb** follow Android's ringer mode, battery
+saver and Do Not Disturb (`SystemModes.java`). The ring/silent switch is a HID event over the
+panel link (telephony page, Ring Enable); the `ringer` module of `idroid-hostd` reports where
+SpringBoard has it, and the app learns which way the event goes from iOS's answer. The
+`lowpower` module sets Low Power Mode (`_CDBatterySaver`), the `focus` module the Do Not
+Disturb Focus (`DNDModeAssertionService`). Experimental: not yet tested on a device.
 **Haptics** are experimental: the speaker's driver also gives the audio server a haptic
 actuator, an output device named "Haptics" that is never a default. What is played to it is
 reduced to a strength per IO cycle and written to `/dev/idroid-haptic`; ikernel's haptic link

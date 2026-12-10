@@ -33,10 +33,25 @@ run on a device yet.
   AVCapturePhotoOutput's capturePhotoWithSettings:delegate: gets the latest frame, upright,
   as a JPEG photo (fileDataRepresentation, CGImageRepresentation), through the delegate calls
   a real capture makes. Sample buffers stay in the sensor's orientation, as an iPhone's do.
-  Not answered: movie files, focus, exposure, zoom, torch, flash, HEIC, RAW, Live Photos.
+  AVCaptureMovieFileOutput records the frames as H.264 (.mov, or .mp4/.m4v by the file's
+  extension) through AVAssetWriter, video only, upright by the track's transform.
+  The device's videoZoomFactor (1 to 10, ramps jump) and focusPointOfInterest with
+  focusMode reach Android's camera as a control record: zoom as a crop of the sensor
+  (SCALER_CROP_REGION, so every output and the photo see it), a point as AF/AE regions with
+  one autofocus trigger. Not answered: exposure and white balance controls, torch, flash,
+  HEIC, RAW, Live Photos, audio in movies, the device's formats (activeFormat is nil).
 - **Orientation** travels with each frame: the app puts the sensor's orientation (quarter
   turns) and whether it is a front camera into the frame header's format word
   (kernel/hostlink.h).
+
+## Switching it off
+
+`files/guest-off` with the word `camera` (or `all`) turns every camera part off at the next
+start of the app: no probe, no shim (and no `--camera-apps`), no CameraLink:
+
+```powershell
+adb shell "run-as dev.idroid.panel sh -c 'echo camera >> files/guest-off'"
+```
 
 ## Trying the shim
 

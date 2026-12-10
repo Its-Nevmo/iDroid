@@ -39,7 +39,9 @@ final class GuestFiles {
             daemonJobs(c, root);  // a daemon taken away loses its job
         }
         // The camera shim: loaded only by the programs ikernel's --camera-apps names (docs/camera.md).
-        copy(c, "assets/camera/", new File(root, "usr/lib/idroid"));
+        File shim = new File(root, "usr/lib/idroid/libidroidcam.dylib");
+        if (!isOff(root, "camera")) copy(c, "assets/camera/", new File(root, "usr/lib/idroid"));
+        else if (shim.exists() && shim.delete()) Log.i(TAG, "guest-off: camera shim not installed");
         // The speaker's driver presents no haptic actuator where this file is (guest/audio).
         File hapticsOff = new File(root, "private/var/idroid/haptics-off");
         try {
@@ -55,7 +57,8 @@ final class GuestFiles {
      * (`adb shell run-as dev.idroid.panel sh -c 'echo all > files/guest-off'`), one word a
      * line, keeps them out of the next boot without a new build. Words: location, clipboard,
      * hostd (brightness, appearance, notifications, silent mode, Low Power Mode, Do Not Disturb),
-     * haptics (the speaker driver's haptic device and HapticLink), camera (the probe), locale (Locales), or
+     * haptics (the speaker driver's haptic device and HapticLink), camera (the probe, the shim and
+     * its --camera-apps, the app's CameraLink), locale (Locales), or
      * all of them as "all". The installer and DNS bridges have no switch: iOS needs them.
      */
     static boolean isOff(File root, String word) {
