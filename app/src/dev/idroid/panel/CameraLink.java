@@ -46,6 +46,7 @@ final class CameraLink {
     private static final int CONTROL = 0x43434449;  // 'IDCC'
     private static final int FRAME = 0x46434449;    // 'IDCF'
     private static final int NV12 = 0;              // kCameraNV12
+    private static final int TURN_SHIFT = 8, MIRRORED = 1 << 10;  // kCameraTurnShift, kCameraMirrored
     private static final int HEADER = 24;
 
     private final Context context;
@@ -136,6 +137,7 @@ final class CameraLink {
         private CameraDevice device;
         private ImageReader reader;
         private byte[] frame;
+        private int format = NV12;  // with the picture's turn and mirroring (kernel/hostlink.h)
         private volatile boolean finished;
         private boolean opening;  // openCamera asked, no answer yet: its callback ends the thread
 
@@ -160,7 +162,10 @@ final class CameraLink {
                     Log.w(TAG, "camera link: no " + (front ? "front" : "back") + " camera");
                     return;
                 }
-                Size size = nearest(cameras.getCameraCharacteristics(id), width, height);
+                CameraCharacteristics chars = cameras.getCameraCharacteristics(id);
+                Size size = nearest(chars, width, height);
+                Integer sensor = chars.get(CameraCharacteristics.SENSOR_ORIENTATION);
+                format = NV12 | (((sensor == null ? 0 : sensor) / 90) & 3) << TURN_SHIFT | (front ? MIRRORED : 0);
                 reader = ImageReader.newInstance(size.getWidth(), size.getHeight(), ImageFormat.YUV_420_888, 3);
                 reader.setOnImageAvailableListener(r -> {
                     Image image = r.acquireLatestImage();
@@ -231,7 +236,7 @@ final class CameraLink {
             ByteBuffer hdr = ByteBuffer.wrap(frame, 0, HEADER).order(ByteOrder.LITTLE_ENDIAN);
             long ts = image.getTimestamp();
             if (ts <= 0) ts = SystemClock.elapsedRealtimeNanos();
-            hdr.putInt(FRAME).putInt(w).putInt(h).putInt(NV12).putLong(ts);
+            hdr.putInt(FRAME).putInt(w).putInt(h).putInt(format).putLong(ts);
             Image.Plane[] planes = image.getPlanes();
             // Luma: row by row, as rows may be padded.
             ByteBuffer y = planes[0].getBuffer();

@@ -26,6 +26,12 @@
 //   the battery: u32 'IDBT', u32 charge (percent, 0..100), u32 flags (1 charging, 2 on
 //     external power, 4 full), u32 voltage (mV, 0: not known), i32 temperature (hundredths
 //     of a degree Celsius). Sent when it changes and as the client connects.
+//   the accelerometer: u32 'IDAC', f32 x, f32 y, f32 z, u32 0: acceleration in g on the
+//     device's axes as iOS has them (x to the right of the portrait screen, y to its top, z
+//     out of the glass; at rest, gravity reads -1 on the axis that points up);
+//   the gyroscope: u32 'IDGY', f32 x, f32 y, f32 z, u32 0: rotation rate in radians a second
+//     about the same axes (counterclockwise looking down the axis is positive).
+//     Both come about fifty times a second while the client's sensors run.
 // All little-endian. The process whose framebuffer or digitizer client comes first
 // (backboardd) serves the socket.
 //
@@ -51,13 +57,22 @@
 // u8 on, u8 facing (0 back, 1 front), u16 width, u16 height, u16 frames a second. The
 // socket's client gets each change as u32 'IDCC', u32 on, u32 facing, u32 width, u32 height,
 // u32 fps (and the current state as it connects); while on, it sends frames, each a 24-byte
-// header, u32 'IDCF', u32 width, u32 height, u32 format (kCameraNV12), u64 nanoseconds of
+// header, u32 'IDCF', u32 width, u32 height, u32 format (kCameraNV12 in the low byte; bits
+// 8-9: quarter turns clockwise that make the picture upright on the phone held upright,
+// kCameraTurnShift; bit 10: mirrored, a front camera's, kCameraMirrored), u64 nanoseconds of
 // CLOCK_MONOTONIC when the sensor took it, then width * height * 3 / 2 bytes of NV12 (the
 // luma plane, then interleaved Cb Cr at half size), in the sensor's orientation. The guest
 // reads each frame from the device as the same 24-byte header in one record, then the
 // pixels in records of at most kCameraChunk bytes. A frame the guest has no room for loses
 // its remaining records: a header that comes before a frame is whole starts a new one. The
 // process that opens the device serves the socket.
+//
+// The vibrator ends at a fifth socket, on the port after the camera's. The audio driver in
+// the guest (guest/audio) opens /dev/idroid-haptic and writes 16-byte records to it, u32
+// 'IDHP', u32 milliseconds, u32 strength (1..255; 0: stop), u32 0, as what the audio server
+// plays to the haptic actuator comes and goes. The socket's client gets each record as it is
+// (one that the client's socket has no room for is lost: a late buzz is worse than none). The
+// process that opens the device (audiomxd) serves the socket.
 #pragma once
 #include <cstdint>
 
@@ -85,11 +100,20 @@ struct Battery {
 };
 using BatterySink = void (*)(const Battery&);
 
+// A sample of the device's motion sensors, as the client sends it (kernel/iokit.cpp keeps the
+// last of each for every process's motion services).
+struct Motion {
+  enum Kind : uint32_t { kAccelerometer, kGyro } kind;
+  float x, y, z;  // g, or radians a second
+};
+using MotionSink = void (*)(const Motion&);
+
 // Starts serving (once per process). Input goes to the sink, on the link's thread; so does
 // the battery.
 void start();
 void set_input_sink(InputSink sink);
 void set_battery_sink(BatterySink sink);
+void set_motion_sink(MotionSink sink);
 
 // The panel is switched on or off (it starts on).
 void power(bool on);
@@ -125,8 +149,15 @@ int mic_open(bool cloexec);
 // to read. Neither waits. -1 with errno on failure.
 inline constexpr char kCameraDevice[] = "/dev/idroid-camera";
 inline constexpr uint32_t kCameraNV12 = 0;
+inline constexpr uint32_t kCameraTurnShift = 8, kCameraMirrored = 1u << 10;
 inline constexpr uint32_t kCameraChunk = 32768;
 inline constexpr uint32_t kCameraMaxSide = 4096;
 int camera_open(bool cloexec);
+
+// Opens the vibrator (kHapticDevice in devfs): the records to write. Writes never wait. -1
+// with errno on failure.
+inline constexpr char kHapticDevice[] = "/dev/idroid-haptic";
+inline constexpr uint32_t kHapticMagic = 0x50484449;  // 'IDHP'
+int haptic_open(bool cloexec);
 
 }  // namespace idroid::hostlink

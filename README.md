@@ -206,6 +206,7 @@ where logs are within reach and any `ikernel` option can be given:
 | `--gpu SOCKET`, `--gpu-not PROG`, `--gpu-record FILE` | hardware rendering: the GPU's host to carry Metal out ([gpu/README.md](gpu/README.md)); programs that get no GPU; answers from a device's record with no host |
 | `--camera-apps PROG,…` | insert the camera shim into these programs (experimental, [docs/camera.md](docs/camera.md)); none by default |
 | `--refresh HZ` | the panel's refresh rate (60): how often Core Animation draws at most, and what the app asks this phone's screen for |
+| `--no-motion`, `--no-rotation` | no accelerometer, gyroscope or orientation sensor (the app sends none either); or the sensors without the orientation sensor, so iOS stays portrait |
 
 Inside the app the same options go, one per line, into `files/ikernel.args`; a guest
 program named in `files/ikernel.run` runs instead of launchd.
@@ -258,6 +259,13 @@ panel link (telephony page, Ring Enable); the `ringer` module of `idroid-hostd` 
 SpringBoard has it, and the app learns which way the event goes from iOS's answer. The
 `lowpower` module sets Low Power Mode (`_CDBatterySaver`), the `focus` module the Do Not
 Disturb Focus (`DNDModeAssertionService`). Experimental: not yet tested on a device.
+**Haptics** are experimental: the speaker's driver also gives the audio server a haptic
+actuator, an output device named "Haptics" that is never a default. What is played to it is
+reduced to a strength per IO cycle and written to `/dev/idroid-haptic`; ikernel's haptic link
+(127.0.0.1:27046) hands it to the app, which runs this device's vibrator as touch feedback
+(Android's touch-vibration setting applies). Whether iOS's audio server plays haptics to such
+a device is what a device's log tells: `adb shell run-as dev.idroid.panel grep haptic
+files/ikernel.log`.
 
 **The panel link** (`kernel/hostlink.h`) is how the screen leaves `ikernel`: a TCP socket
 on 127.0.0.1:27042 served by the process that owns the framebuffer (backboardd). Frames

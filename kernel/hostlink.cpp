@@ -35,6 +35,8 @@ constexpr uint32_t kKeyMagic = 0x594b4449;    // 'IDKY'
 constexpr uint32_t kTimeMagic = 0x4d544449;   // 'IDTM'
 constexpr uint32_t kNoPicturesMagic = 0x504e4449;  // 'IDNP'
 constexpr uint32_t kBatteryMagic = 0x54424449;     // 'IDBT'
+constexpr uint32_t kAccelMagic = 0x43414449;       // 'IDAC'
+constexpr uint32_t kGyroMagic = 0x59474449;        // 'IDGY'
 
 pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 pthread_cond_t g_cond = PTHREAD_COND_INITIALIZER;
@@ -51,6 +53,7 @@ struct PanelClient {
 };
 std::atomic<InputSink> g_sink{nullptr};
 std::atomic<BatterySink> g_battery_sink{nullptr};
+std::atomic<MotionSink> g_motion_sink{nullptr};
 std::atomic<bool> g_started{false};
 
 bool write_all(int fd, const void* p, size_t n) {
@@ -100,6 +103,13 @@ void* touch_main(void* arg) {
     } else if (magic == kBatteryMagic) {
       Battery b{w[0] > 100 ? 100 : w[0], w[1], w[2], static_cast<int32_t>(w[3])};
       if (BatterySink sink = g_battery_sink.load()) sink(b);
+      continue;
+    } else if (magic == kAccelMagic || magic == kGyroMagic) {
+      Motion m{magic == kAccelMagic ? Motion::kAccelerometer : Motion::kGyro, 0, 0, 0};
+      memcpy(&m.x, &w[0], 4);
+      memcpy(&m.y, &w[1], 4);
+      memcpy(&m.z, &w[2], 4);
+      if (MotionSink sink = g_motion_sink.load()) sink(m);
       continue;
     } else if (magic == kNoPicturesMagic) {
       pthread_mutex_lock(&g_lock);
@@ -608,7 +618,7 @@ void* camera_main(void* arg) {
         while (part.size() >= kCameraHeader) {
           uint32_t h[4];
           memcpy(h, part.data(), sizeof h);
-          if (h[0] != kCameraFrame || h[3] != kCameraNV12 || h[1] == 0 || h[2] == 0 || h[1] > kCameraMaxSide ||
+          if (h[0] != kCameraFrame || (h[3] & 0xff) != kCameraNV12 || h[1] == 0 || h[2] == 0 || h[1] > kCameraMaxSide ||
               h[2] > kCameraMaxSide || (h[1] | h[2]) & 1) {
             logf("ikernel: camera: bad frame header from the client (%08x %u %u %u)", h[0], h[1], h[2], h[3]);
             drop_client();
@@ -657,6 +667,79 @@ void* camera_main(void* arg) {
     send(client, out.data(), out.size(), MSG_NOSIGNAL | MSG_DONTWAIT);
   }
   drop_client();
+  if (ls >= 0) close(ls);
+  close(in);
+  return nullptr;
+}
+
+// ---- the vibrator ----
+
+// The guest's records from `in` to the socket's client, as they come. Ends when the guest has
+// closed the device.
+void* haptic_main(void* arg) {
+  const int in = static_cast<int>(reinterpret_cast<intptr_t>(arg));
+  int ls = -1;
+  if (g_port > 0) {
+    ls = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    int one = 1;
+    setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    sockaddr_in sa{};
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons(static_cast<uint16_t>(g_port + 4));
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (ls < 0 || bind(ls, reinterpret_cast<sockaddr*>(&sa), sizeof sa) != 0 || listen(ls, 1) != 0) {
+      logf("ikernel: haptic link: cannot listen on 127.0.0.1:%d: errno %d", g_port + 4, errno);
+      if (ls >= 0) close(ls);
+      ls = -1;
+    } else {
+      logf("ikernel: haptic link on 127.0.0.1:%d", g_port + 4);
+    }
+  }
+  int client = -1;
+  uint64_t records = 0;
+  while (true) {
+    pollfd fds[3] = {{in, POLLIN, 0}, {ls, POLLIN, 0}, {client, POLLIN, 0}};
+    if (poll(fds, 3, -1) < 0) {
+      if (errno == EINTR) continue;
+      break;
+    }
+    if (fds[1].revents & POLLIN) {
+      int fd = accept4(ls, nullptr, nullptr, SOCK_CLOEXEC);
+      if (fd >= 0) {  // the newcomer is the client
+        if (client >= 0) close(client);
+        int one = 1;
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+        client = fd;
+        continue;  // its fds[2] is not this client's
+      }
+    }
+    if (client >= 0 && (fds[2].revents & (POLLIN | POLLHUP | POLLERR))) {
+      uint8_t junk[64];
+      ssize_t r = recv(client, junk, sizeof junk, MSG_DONTWAIT);  // it says nothing; this is its end
+      if (r == 0 || (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
+        close(client);
+        client = -1;
+      }
+    }
+    if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
+      uint32_t rec[4];
+      ssize_t r = recv(in, rec, sizeof rec, MSG_DONTWAIT);
+      if (r == 0) break;  // closed by the guest
+      if (r < 0) {
+        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) continue;
+        break;
+      }
+      if (r != sizeof rec || rec[0] != kHapticMagic) continue;
+      if (records++ == 0) logf("ikernel: haptic: first record (%u ms, strength %u)%s", rec[1], rec[2],
+                               client < 0 ? " (no client yet)" : "");
+      if (client >= 0 && send(client, rec, sizeof rec, MSG_NOSIGNAL | MSG_DONTWAIT) < 0 &&
+          errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+        close(client);
+        client = -1;
+      }
+    }
+  }
+  if (client >= 0) close(client);
   if (ls >= 0) close(ls);
   close(in);
   return nullptr;
@@ -735,6 +818,26 @@ int camera_open(bool cloexec) {
   return pair[1];
 }
 
+int haptic_open(bool cloexec) {
+  int pair[2];
+  if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair) != 0) return -1;
+  fcntl(pair[1], F_SETFL, fcntl(pair[1], F_GETFL) | O_NONBLOCK);
+  if (!cloexec) fcntl(pair[1], F_SETFD, 0);
+  pthread_t t;
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+  int e = create_host_thread(&t, &attr, haptic_main, reinterpret_cast<void*>(static_cast<intptr_t>(pair[0])));
+  pthread_attr_destroy(&attr);
+  if (e != 0) {
+    close(pair[0]);
+    close(pair[1]);
+    errno = e;
+    return -1;
+  }
+  return pair[1];
+}
+
 void start() {
   if (g_port <= 0 || g_started.exchange(true)) return;
   pthread_t t;
@@ -747,6 +850,7 @@ void start() {
 
 void set_input_sink(InputSink sink) { g_sink.store(sink); }
 void set_battery_sink(BatterySink sink) { g_battery_sink.store(sink); }
+void set_motion_sink(MotionSink sink) { g_motion_sink.store(sink); }
 
 void power(bool on) {
   pthread_mutex_lock(&g_lock);

@@ -29,8 +29,14 @@ run on a device yet.
   `/dev/idroid-camera` at 1280x720, 30 fps; each frame goes to every
   AVCaptureVideoDataOutput delegate (full-range NV12, or 32BGRA where the output's
   videoSettings ask for it) and into every AVCaptureVideoPreviewLayer of the session as an
-  IOSurface. Not answered: still photos (AVCapturePhotoOutput), movie files, focus, exposure,
-  zoom, torch, and rotation (frames are in the sensor's orientation).
+  IOSurface, turned upright (and mirrored for the front camera) by a sublayer of its own.
+  AVCapturePhotoOutput's capturePhotoWithSettings:delegate: gets the latest frame, upright,
+  as a JPEG photo (fileDataRepresentation, CGImageRepresentation), through the delegate calls
+  a real capture makes. Sample buffers stay in the sensor's orientation, as an iPhone's do.
+  Not answered: movie files, focus, exposure, zoom, torch, flash, HEIC, RAW, Live Photos.
+- **Orientation** travels with each frame: the app puts the sensor's orientation (quarter
+  turns) and whether it is a front camera into the frame header's format word
+  (kernel/hostlink.h).
 
 ## Trying the shim
 
@@ -83,8 +89,8 @@ iPhone14,7) and the ISP's own firmware, with `appleh13camerad` for its calibrati
 ## Paths from here, cheapest first
 
 1. **Frames into apps that use AVCaptureVideoDataOutput**: the camera shim (stage 2, above).
-   Next for it: AVCapturePhotoOutput (a still from the latest frame, as JPEG/HEIC through
-   ImageIO), rotation from the preview layer's connection, and the device's formats.
+   Next for it: the device's formats and controls, AVCaptureMovieFileOutput, and the
+   connection's rotation angle for apps that read it.
 2. **A FigCaptureSource of our own inside cameracaptured**: replace the source the capture
    graph gets from the ISP with one that reads the device. Every app would see a camera, but
    it means the private CMCapture interfaces of this exact firmware, found by disassembly.

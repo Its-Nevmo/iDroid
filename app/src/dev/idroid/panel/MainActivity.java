@@ -26,6 +26,7 @@ public final class MainActivity extends Activity {
     private PanelLink link;
     private AudioLink sound;
     private MicLink mic;
+    private HapticLink haptics;  // iOS's haptic actuator is this device's vibrator
     private CameraLink camera;
     private PanelView panel;
     private HomeReady homeReady;
@@ -78,6 +79,7 @@ public final class MainActivity extends Activity {
         panel.setLink(link);
         homeReady = new HomeReady(this, panel);
         location = new Location(this);
+        motion = new Motion(this);
         clip = new ClipLink(this);
         host = new HostBridge(this);
         modes = new SystemModes(this, host, () -> link);
@@ -246,10 +248,13 @@ public final class MainActivity extends Activity {
         link.start();
         // A sticky broadcast: the current state comes at once, then every change.
         registerReceiver(battery, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        motion.start(this, link);  // the accelerometer and gyroscope, to iOS
         sound = new AudioLink();
         sound.start();
         mic = new MicLink(this);  // records only while iOS takes input, and only if permitted
         mic.start();
+        haptics = new HapticLink(this);
+        haptics.start();
         // Opens the camera only while a guest program asks for frames; asks for the permission then.
         startCamera();
         if (Location.permitted(this)) location.start(this);
@@ -277,6 +282,7 @@ public final class MainActivity extends Activity {
     }
 
     private boolean askedMic;
+    private Motion motion;
     private boolean askedNotifications;
 
     private static final int LOCATION_REQUEST = 1;
@@ -312,6 +318,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onStop() {
+        motion.stop();
         location.stop();
         clip.stop();
         host.stop();
@@ -320,6 +327,7 @@ public final class MainActivity extends Activity {
         unregisterReceiver(battery);
         camera.stop();
         mic.stop();
+        haptics.stop();
         sound.stop();
         link.stop();
         volUpHeld = volDownHeld = chord = iosVolUp = iosVolDown = false;  // the new link's server has none down
