@@ -39,6 +39,7 @@ namespace idroid::iokit {
 
 bool g_motion_enabled = true;    // --no-motion: none of the three services
 bool g_rotation_enabled = true;  // --no-rotation: no device-orientation service (the screen stays portrait)
+bool g_keyboard_enabled = false; // --keyboard: a hardware keyboard service (the host has one attached)
 
 namespace {
 
@@ -890,6 +891,66 @@ void add_motion() {
   }
 }
 
+// A hardware keyboard, beside the motion services: what the host's physical keyboard types
+// (keyboard page 7 keys, from the panel link) goes to it, as a Bluetooth keyboard's would.
+// Only with --keyboard (the app passes it when Android has a keyboard attached at boot): with
+// one, iOS takes a hardware keyboard to be there and keeps its on-screen keyboard down.
+constexpr uint32_t kUsagePageGenericDesktop = 0x01, kUsageKeyboard = 0x06, kUsagePageKeyboard = 0x07;
+
+void add_keyboard() {
+  if (!g_keyboard_enabled) return;
+  int platform = -1;
+  uint64_t top = 0;
+  for (size_t i = 0; i < g_nodes.size(); ++i) {
+    if (platform < 0 && g_nodes[i].cls == "AppleARMPE") platform = static_cast<int>(i);
+    if (g_nodes[i].id > top) top = g_nodes[i].id;
+  }
+  if (platform < 0) platform = 0;
+  auto str = [](const char* s) {
+    Value v;
+    v.t = Value::kString;
+    v.s = s;
+    return v;
+  };
+  Value no;
+  no.t = Value::kBool;
+  no.b = false;
+  Value yes = no;
+  yes.b = true;
+  Value usages;
+  usages.t = Value::kArray;
+  Value pair;
+  pair.t = Value::kDict;
+  pair.dict = {{"DeviceUsagePage", motion_number(kUsagePageGenericDesktop)}, {"DeviceUsage", motion_number(kUsageKeyboard)}};
+  usages.arr.push_back(pair);
+  Node n;
+  n.name = "keyboard";
+  n.cls = "IOHIDEventDriver";
+  n.chain = {"IOHIDEventDriver", "IOHIDEventService", "IOService", "IORegistryEntry", "OSObject"};
+  n.id = ++top;
+  n.planes = 1;
+  n.props.t = Value::kDict;
+  n.props.dict = {{"IOClass", str("IOHIDEventDriver")},
+                  {"IOProviderClass", str("IOHIDInterface")},
+                  {"IOUserClientClass", str("IOHIDEventServiceUserClient")},
+                  {"HIDServiceSupport", yes},
+                  {"Built-In", no},
+                  {"Transport", str("Bluetooth")},
+                  {"Product", str("Android Keyboard")},
+                  {"Manufacturer", str("iDroid")},
+                  {"VendorID", motion_number(0)},
+                  {"ProductID", motion_number(0)},
+                  {"LocationID", motion_number(0x4B4B)},
+                  {"CountryCode", motion_number(0)},
+                  {"StandardType", motion_number(0)},  // ANSI
+                  {"PrimaryUsagePage", motion_number(kUsagePageGenericDesktop)},
+                  {"PrimaryUsage", motion_number(kUsageKeyboard)},
+                  {"DeviceUsagePairs", usages}};
+  n.parent = platform;
+  g_nodes[platform].children.push_back(static_cast<int>(g_nodes.size()));
+  g_nodes.push_back(std::move(n));
+}
+
 void load() {
   if (g_loaded) return;
   g_loaded = true;
@@ -917,6 +978,7 @@ void load() {
   hostlink::set_battery_sink(battery_from_host);
   add_motion();
   hostlink::set_motion_sink(motion_from_host);
+  add_keyboard();
   ILOG(kLoad, "IOKit registry: %zu nodes", g_nodes.size());
 }
 
@@ -1827,7 +1889,10 @@ void input_from_host(const hostlink::Input& in) {
   if (in.kind == hostlink::Input::kTouch) {
     if (HidService* d = hid_service_for_page(kUsagePageDigitizer)) touch_from_host(*d, in.a, in.b, in.x, in.y, in.time_ns);
   } else if (in.kind == hostlink::Input::kKey) {
-    if (HidService* d = hid_service_for_page(kUsagePageConsumer)) key_from_host(*d, in.a >> 16, in.a & 0xffff, in.b != 0);
+    uint32_t page = in.a >> 16;
+    HidService* d = page == kUsagePageKeyboard ? hid_service_for_usage(kUsagePageGenericDesktop, kUsageKeyboard)
+                                               : hid_service_for_page(kUsagePageConsumer);
+    if (d) key_from_host(*d, page, in.a & 0xffff, in.b != 0);
   }
 }
 
@@ -2247,6 +2312,10 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           // Its events come from the shared state, not the panel link: whoever serves the link
           // is the touch sensor's client.
           ILOG(kLoad, "motion: %s opened", g_nodes[node].name.c_str());
+        } else if (g_nodes[node].name == "keyboard") {
+          // Its keys come over the panel link too, to the touch sensor's client, which opens
+          // this as well (backboardd): opening it alone serves nothing.
+          ILOG(kLoad, "keyboard: opened");
         } else {
           hostlink::set_input_sink(input_from_host);
           hostlink::start();

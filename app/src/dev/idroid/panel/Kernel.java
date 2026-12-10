@@ -70,6 +70,7 @@ final class Kernel {
         if (GuestFiles.isOff(root, "qos")) cmd.add("--no-qos-nice");
         if (GuestFiles.isOff(root, "motion")) cmd.add("--no-motion");
         else if (GuestFiles.isOff(root, "rotation")) cmd.add("--no-rotation");
+        if (HardwareKeyboard.wanted(c, root)) cmd.add("--keyboard");  // an attached keyboard, as iOS's
         java.util.List<String> program = lines(new File(home, "ikernel.run"));
         if (program.isEmpty()) cmd.add("/sbin/launchd"); else cmd.addAll(program);
         try {
@@ -121,6 +122,14 @@ final class Kernel {
             process = null;
         }
         boot(c);
+    }
+
+    /** Whether iOS runs, started by this app process or an earlier one. Not on the main thread. */
+    static boolean running() {
+        synchronized (Kernel.class) {
+            if (process != null && process.isAlive()) return true;
+        }
+        return panelAnswers();
     }
 
     /** Powers the phone off: ends every guest process. */

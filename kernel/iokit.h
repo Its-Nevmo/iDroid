@@ -23,6 +23,8 @@ uint64_t user_client_trap(const uint64_t* a);
 // device-orientation service (iOS then keeps its interface portrait).
 extern bool g_motion_enabled;
 extern bool g_rotation_enabled;
+// --keyboard: a hardware keyboard service (the host's physical keyboard, page 7 keys).
+extern bool g_keyboard_enabled;
 
 // In a fork's child: the display's swaps are shown by a thread of the parent's.
 void reset_after_fork();

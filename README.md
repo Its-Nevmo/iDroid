@@ -161,7 +161,10 @@ iPhone (pull down to refresh), and iOS's files can be opened, shared or saved fr
 
 Text copied in Android can be pasted in iOS and the other way round: `ClipLink.java` and
 the clipboard bridge in iOS (`guest/clipboard`, the launchd job `dev.idroid.clipboard`) pass
-it through two files in `/private/var/idroid/clipboard`.
+it through two files in `/private/var/idroid/clipboard`. Copied images go both ways too
+(PNG or JPEG; an image copied in iOS is pasted in Android from the app's `ClipImages`
+provider); "clipboard-images" in `files/guest-off` keeps the clipboard to text. Images are
+experimental: not yet tested on a device.
 
 iOS's log: `adb shell run-as dev.idroid.panel cat files/ikernel.log`.
 
@@ -207,6 +210,7 @@ where logs are within reach and any `ikernel` option can be given:
 | `--camera-apps PROG,…` | insert the camera shim into these programs (experimental, [docs/camera.md](docs/camera.md)); none by default |
 | `--refresh HZ` | the panel's refresh rate (60): how often Core Animation draws at most, and what the app asks this phone's screen for |
 | `--no-motion`, `--no-rotation` | no accelerometer, gyroscope or orientation sensor (the app sends none either); or the sensors without the orientation sensor, so iOS stays portrait |
+| `--keyboard` | a hardware keyboard service: what an Android-attached keyboard types goes to it (the app adds this when Android has a keyboard at boot) |
 
 Inside the app the same options go, one per line, into `files/ikernel.args`; a guest
 program named in `files/ikernel.run` runs instead of launchd.
@@ -282,6 +286,37 @@ changed on Android is handed over as a vCard as the app shows (`ContactsSync`), 
 `contacts` module of `idroid-hostd` saves it to iOS's Contacts, replacing what it made of it
 before. Nothing is deleted on either side. "contacts" in `files/guest-off` switches it off.
 Experimental: not yet tested on a device.
+
+**A hardware keyboard** attached to Android (Bluetooth, USB, a keyboard cover) is iOS's: when
+Android has one at boot, ikernel gets `--keyboard` and gives iOS a keyboard service, and its
+keys go there as an external keyboard's (Ctrl, Shift, Alt as Option, the Windows/Meta key as
+Command). With it iOS keeps its on-screen keyboard down; attach the keyboard before starting
+iOS. "keyboard" in `files/guest-off` switches it off. Experimental: not yet tested on a device.
+
+**Calendar** events go from Android to iOS: with the calendar permission, each event added or
+changed on Android (recurring ones, and others from the last 30 days on) is handed over as the
+app shows (`CalendarSync`), and the `calendar` module of `idroid-hostd` saves it to a calendar
+named "Android" in iOS's Calendar, replacing what it made of it before; an event deleted on
+Android is removed there. Repeats keep their frequency, interval, end and weekdays; other
+RRULE parts are dropped. Nothing made on iOS is touched. "calendar" in `files/guest-off`
+switches it off. Experimental: not yet tested on a device.
+
+**Text size, Reduce Motion and Bold Text** follow Android's font size, "Remove animations"
+(animator duration scale 0) and bold text setting, written before each boot with the time
+zone and languages (`fwprep locale`), so a change shows at iOS's next start. As with the locale,
+a choice made in iOS's own Settings stays until Android's changes. "accessibility" in
+`files/guest-off` switches it off. Experimental: not yet tested on a device.
+
+**Alarms** set in iOS's Clock are kept by Android: the `alarms` module of `idroid-hostd` reads
+them every 30 seconds (MobileTimer) and the app sets an Android alarm clock for the next one.
+If iOS is not running when it goes off (the app was closed, or the phone restarted), it rings
+as an alarm notification that opens iOS; while iOS runs, iOS's own alarm rings. Exact timing
+needs Android's "Alarms & reminders" permission for iDroid. "alarms" in `files/guest-off`
+switches it off. Experimental: not yet tested on a device.
+
+**Auto-Lock**: while iOS's screen is on, Android's stays on; when iOS turns its screen off
+(Auto-Lock, or the side button), Android's own screen timeout applies again instead of keeping
+a black screen lit. "autolock" in `files/guest-off` keeps the screen on whatever iOS does.
 
 **Haptics** are experimental: the speaker's driver also gives the audio server a haptic
 actuator, an output device named "Haptics" that is never a default. What is played to it is

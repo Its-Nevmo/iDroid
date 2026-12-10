@@ -85,6 +85,7 @@ public final class MainActivity extends Activity {
         host = new HostBridge(this);
         modes = new SystemModes(this, host, () -> link);
         host.on(Brightness.FILE, new Brightness(this));  // iOS's brightness slider is this screen's
+        host.on(Alarms.FILE, new Alarms(this));  // iOS's alarms ring on Android when iOS is not running
         android.widget.FrameLayout root = new android.widget.FrameLayout(this);
         root.setBackgroundColor(0xff000000);
         root.addView(panel);
@@ -161,6 +162,15 @@ public final class MainActivity extends Activity {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
+        // An attached keyboard's keys are iOS's hardware keyboard's (HardwareKeyboard).
+        if (HardwareKeyboard.from(e) && e.getKeyCode() != KeyEvent.KEYCODE_BACK) {
+            int hid = HardwareKeyboard.usage(e.getKeyCode());
+            if (hid != 0) {
+                if (e.getRepeatCount() == 0 && (e.getAction() == KeyEvent.ACTION_DOWN || e.getAction() == KeyEvent.ACTION_UP))
+                    link.key(HardwareKeyboard.PAGE, hid, e.getAction() == KeyEvent.ACTION_DOWN);
+                return true;
+            }
+        }
         // Before Android 13 back is a key (from 13 on, onCreate's callback has it), with nothing
         // of the gesture before its end.
         if (e.getKeyCode() == KeyEvent.KEYCODE_BACK) {
@@ -293,6 +303,12 @@ public final class MainActivity extends Activity {
             askedContacts = true;
             ask.add(android.Manifest.permission.READ_CONTACTS);
         }
+        boolean calendarOn = !GuestFiles.isOff(guestRoot, "calendar") && !GuestFiles.isOff(guestRoot, "hostd");
+        if (calendarOn && CalendarSync.permitted(this)) CalendarSync.start(this);  // Android's events in iOS's Calendar
+        else if (calendarOn && !askedCalendar) {
+            askedCalendar = true;
+            ask.add(android.Manifest.permission.READ_CALENDAR);
+        }
         if (!ask.isEmpty()) requestPermissions(ask.toArray(new String[0]), LOCATION_REQUEST);
     }
 
@@ -300,6 +316,7 @@ public final class MainActivity extends Activity {
     private Motion motion;
     private boolean askedNotifications;
     private boolean askedContacts;
+    private boolean askedCalendar;
 
     private static final int LOCATION_REQUEST = 1;
     private static final int CAMERA_REQUEST = 2;
@@ -321,6 +338,8 @@ public final class MainActivity extends Activity {
         java.io.File guestRoot = new java.io.File(Kernel.home(this), "root");
         if (request == LOCATION_REQUEST && ContactsSync.permitted(this) && !GuestFiles.isOff(guestRoot, "contacts") &&
                 !GuestFiles.isOff(guestRoot, "hostd")) ContactsSync.start(this);
+        if (request == LOCATION_REQUEST && CalendarSync.permitted(this) && !GuestFiles.isOff(guestRoot, "calendar") &&
+                !GuestFiles.isOff(guestRoot, "hostd")) CalendarSync.start(this);
         if (request == CAMERA_REQUEST && CameraLink.permitted(this) && camera != null) {
             camera.stop();  // a new connection hears the guest's ask again, now with the permission
             startCamera();

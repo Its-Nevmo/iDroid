@@ -17,7 +17,8 @@ import java.util.TimeZone;
 import java.util.concurrent.TimeUnit;
 
 /**
- * This device's time zone, languages, region, clock format and appearance for iOS, before
+ * This device's time zone, languages, region, clock format, appearance and text size, motion
+ * and bold text settings (switched off by "accessibility" in files/guest-off) for iOS, before
  * each boot: `fwprep locale` (tools/fwprep/locale.go) writes the ones Android has changed
  * since it last wrote them, so a choice made in iOS's own Settings stays until Android's
  * changes. Without it iOS runs on UTC, in US English.
@@ -57,6 +58,7 @@ final class Locales {
             cmd.add("-dark");
             cmd.add(night == Configuration.UI_MODE_NIGHT_YES ? "yes" : "no");
         }
+        if (!GuestFiles.isOff(root, "accessibility")) accessibility(c, cmd);
         try {
             Process p = new ProcessBuilder(cmd)
                     .redirectErrorStream(true)
@@ -69,6 +71,39 @@ final class Locales {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
+    }
+
+    /**
+     * Android's font size, "Remove animations" (or animations scaled to off) and bold text, as
+     * iOS's Text Size, Reduce Motion and Bold Text.
+     */
+    private static void accessibility(Context c, List<String> cmd) {
+        cmd.add("-textsize");
+        cmd.add(textSize(c.getResources().getConfiguration().fontScale));
+        android.content.ContentResolver cr = c.getContentResolver();
+        float animations = android.provider.Settings.Global.getFloat(cr, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f);
+        cmd.add("-reducemotion");
+        cmd.add(animations == 0f ? "yes" : "no");
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            int weight = c.getResources().getConfiguration().fontWeightAdjustment;
+            if (weight != Configuration.FONT_WEIGHT_ADJUSTMENT_UNDEFINED) {
+                cmd.add("-boldtext");
+                cmd.add(weight > 0 ? "yes" : "no");
+            }
+        }
+    }
+
+    /** Android's font scale (0.85 to 2.0) as the nearest of iOS's content size categories. */
+    static String textSize(float scale) {
+        String size;
+        if (scale < 0.9f) size = "S";
+        else if (scale < 1.07f) size = "L";  // iOS's default
+        else if (scale < 1.22f) size = "XL";
+        else if (scale < 1.4f) size = "XXL";
+        else if (scale < 1.65f) size = "XXXL";
+        else if (scale < 1.9f) size = "AccessibilityM";
+        else size = "AccessibilityL";
+        return "UICTContentSizeCategory" + size;
     }
 
     /** iOS's AppleLocale: language, script, region as en_US or zh-Hans_CN. */
