@@ -28,11 +28,14 @@ final class HomeReady {
 
     private final File dir;
     private final PanelView panel;
+    private final Context app;
     private FileObserver observer;
+    private boolean restarting;
 
     HomeReady(Context c, PanelView panel) {
         this.dir = dir(c);
         this.panel = panel;
+        this.app = c.getApplicationContext();
     }
 
     /** Tells the panel now, and when the file comes. */
@@ -56,6 +59,29 @@ final class HomeReady {
     }
 
     private void check() {
-        panel.onReady(new File(dir, NAME).exists());
+        boolean ready = new File(dir, NAME).exists();
+        panel.onReady(ready);
+        if (ready) restartOnGpu();
+    }
+
+    // The first boot of a Data volume runs on the CPU (Kernel): once its Home Screen is up,
+    // and SpringBoard has had time to write its icon state (what marks the volume as booted),
+    // the system boots again on the GPU.
+    private synchronized void restartOnGpu() {
+        if (restarting || !Kernel.firstBootOnCpu()) return;
+        restarting = true;
+        new Thread(() -> {
+            try {
+                for (int i = 0; i < 60 && Setup.firstBoot(app); i++) Thread.sleep(1000);
+                Thread.sleep(5000);  // let the first boot's own work after the Home Screen settle
+            } catch (InterruptedException e) {
+                return;
+            } finally {
+                synchronized (HomeReady.this) {
+                    restarting = false;
+                }
+            }
+            Kernel.restartOnGpuAfterFirstBoot(app);
+        }, "gpu-restart").start();
     }
 }

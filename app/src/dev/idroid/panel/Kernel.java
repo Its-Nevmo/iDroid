@@ -21,6 +21,11 @@ import java.net.Socket;
 final class Kernel {
     private static final String TAG = "iDroid";
     private static Process process;  // the first ikernel process (launchd), if this app process started it
+    // This system's first boot (a new Data volume) is drawn on the CPU: on the GPU it stops at
+    // the Apple logo (seen on the Adreno 750: backboardd draws three frames, then nothing),
+    // while every later boot of the same volume comes up on the GPU. HomeReady restarts it on
+    // the GPU once its Home Screen is up.
+    private static boolean firstBootOnCpu;
 
     enum State { NO_FIRMWARE, RUNNING, FAILED }
 
@@ -49,7 +54,9 @@ final class Kernel {
         cmd.add("--root");
         cmd.add(new File(home, "root").getPath());
         GuestFiles.install(c, new File(home, "root"));  // the speaker's driver, the app installer
-        cmd.addAll(Gpu.start(c, home));  // hardware rendering, where the GPU's host starts
+        firstBootOnCpu = Setup.firstBoot(c) && Gpu.wanted(c, home);
+        if (firstBootOnCpu) Log.i(TAG, "first boot of this Data volume: on the CPU, then again on the GPU");
+        else cmd.addAll(Gpu.start(c, home));  // hardware rendering, where the GPU's host starts
         cmd.addAll(lines(new File(home, "ikernel.args")));
         java.util.List<String> program = lines(new File(home, "ikernel.run"));
         if (program.isEmpty()) cmd.add("/sbin/launchd"); else cmd.addAll(program);
@@ -83,6 +90,25 @@ final class Kernel {
             Log.w(TAG, "cannot read " + f, e);
         }
         return args;
+    }
+
+    /**
+     * After a first boot drawn on the CPU has reached its Home Screen (and written what makes
+     * the next boot not a first one): boots again, on the GPU. Not on the main thread.
+     */
+    static synchronized boolean firstBootOnCpu() {
+        return firstBootOnCpu;
+    }
+
+    static void restartOnGpuAfterFirstBoot(Context c) {
+        synchronized (Kernel.class) {
+            if (!firstBootOnCpu || Setup.firstBoot(c)) return;
+            firstBootOnCpu = false;
+            Log.i(TAG, "first boot done: booting again on the GPU");
+            killAll();
+            process = null;
+        }
+        boot(c);
     }
 
     /** Powers the phone off: ends every guest process. */
