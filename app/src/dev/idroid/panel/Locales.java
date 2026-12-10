@@ -51,6 +51,20 @@ final class Locales {
             cmd.add("-languages");
             cmd.add(langs.toString());
         }
+        if (!GuestFiles.isOff(root, "keyboards")) {  // a keyboard for each of Android's languages
+            StringBuilder kbs = new StringBuilder();
+            for (int i = 0; i < all.size(); i++) {
+                Locale k = all.get(i);
+                String lang = k.getLanguage(), region = k.getCountry();
+                if (!lang.matches("[a-z]{2,3}") || !region.matches("[A-Z]{2}") || !SIMPLE_KEYBOARDS.contains(lang)) continue;
+                if (kbs.length() > 0) kbs.append(',');
+                kbs.append(lang).append('_').append(region);
+            }
+            if (kbs.length() > 0) {
+                cmd.add("-keyboards");
+                cmd.add(kbs.toString());
+            }
+        }
         cmd.add("-hour24");
         cmd.add(DateFormat.is24HourFormat(c) ? "yes" : "no");
         int night = c.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
@@ -105,6 +119,14 @@ final class Locales {
         else size = "AccessibilityL";
         return "UICTContentSizeCategory" + size;
     }
+
+    /**
+     * Languages whose iOS keyboard is named by language and region alone (de_DE); others (such
+     * as Chinese and Japanese, whose input modes name a method too) are left to iOS's Settings.
+     */
+    private static final java.util.Set<String> SIMPLE_KEYBOARDS = new java.util.HashSet<>(java.util.Arrays.asList(
+            "en", "de", "fr", "es", "it", "pt", "nl", "sv", "da", "nb", "fi", "pl", "cs", "sk", "hu", "ro",
+            "tr", "ru", "uk", "el", "hr", "ca", "id", "ms", "vi"));
 
     /** iOS's AppleLocale: language, script, region as en_US or zh-Hans_CN. */
     static String iosLocale(Locale l) {

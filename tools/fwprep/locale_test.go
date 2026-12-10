@@ -45,7 +45,8 @@ func TestApplyLocale(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := localeSettings{TimeZone: "America/Chicago", Locale: "en_US", Languages: []string{"en-US", "de-DE"}, Hour24: "yes", Dark: "yes",
-		TextSize: "UICTContentSizeCategoryXL", ReduceMotion: "yes", BoldText: "no"}
+		TextSize: "UICTContentSizeCategoryXL", ReduceMotion: "yes", BoldText: "no",
+		Keyboards: []string{"en_US", "de_DE"}}
 	if err := applyLocale(root, want); err != nil {
 		t.Fatal(err)
 	}
@@ -62,6 +63,9 @@ func TestApplyLocale(t *testing.T) {
 	style := readDict(t, filepath.Join(prefs, "com.apple.uikitservices.userInterfaceStyleMode.plist"))
 	if v, ok := style["UserInterfaceStyleMode"].(uint64); !ok || v != 2 {
 		t.Fatalf("style %#v", style)
+	}
+	if kbs, _ := readDict(t, global)["AppleKeyboards"].([]any); len(kbs) != 3 || kbs[0] != "en_US" || kbs[1] != "emoji@sw=Emoji" || kbs[2] != "de_DE" {
+		t.Fatalf("keyboards %#v", kbs)
 	}
 	if ui := readDict(t, filepath.Join(prefs, "com.apple.UIKit.plist")); ui["UIPreferredContentSizeCategoryName"] != "UICTContentSizeCategoryXL" {
 		t.Fatalf("text size %#v", ui)
@@ -93,7 +97,7 @@ func TestApplyLocale(t *testing.T) {
 
 func TestApplyLocaleRejects(t *testing.T) {
 	for _, s := range []localeSettings{{TimeZone: "../../etc"}, {TimeZone: "/abs"}, {Locale: "en US"},
-		{Languages: []string{"en-US", "x;y"}}, {Hour24: "maybe"}, {TextSize: "huge"}, {BoldText: "1"}} {
+		{Languages: []string{"en-US", "x;y"}}, {Hour24: "maybe"}, {TextSize: "huge"}, {BoldText: "1"}, {Keyboards: []string{"de-DE"}}} {
 		if err := applyLocale(t.TempDir(), s); err == nil {
 			t.Errorf("%#v accepted", s)
 		}

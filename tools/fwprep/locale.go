@@ -31,7 +31,11 @@ type localeSettings struct {
 	TextSize     string `json:"textsize,omitempty"`     // a UIContentSizeCategory name; "": not said
 	ReduceMotion string `json:"reducemotion,omitempty"` // "yes", "no", "": not said
 	BoldText     string `json:"boldtext,omitempty"`     // "yes", "no", "": not said
+	// Keyboards for Android's languages (input modes such as de_DE), added to iOS's.
+	Keyboards []string `json:"keyboards,omitempty"`
 }
+
+var kbName = regexp.MustCompile(`^[a-z]{2,3}_[A-Z]{2}$`)
 
 // textSizes are the content size categories iOS's Text Size and Larger Text settings choose
 // from (UIKit's preferred content size category, as com.apple.UIKit keeps it).
@@ -59,6 +63,11 @@ func (s localeSettings) valid() error {
 	for _, l := range s.Languages {
 		if !langName.MatchString(l) {
 			return fmt.Errorf("language %q", l)
+		}
+	}
+	for _, k := range s.Keyboards {
+		if !kbName.MatchString(k) {
+			return fmt.Errorf("keyboard %q", k)
 		}
 	}
 	if s.TextSize != "" && !textSizes[s.TextSize] {
@@ -132,8 +141,42 @@ func applyLocale(root string, want localeSettings) error {
 		changed = true
 	}
 	prefs := filepath.Join(v, "mobile/Library/Preferences")
+	globalPath := filepath.Join(prefs, ".GlobalPreferences.plist")
+	if len(want.Keyboards) > 0 && strings.Join(want.Keyboards, ",") != strings.Join(last.Keyboards, ",") {
+		// Settings > General > Keyboard > Keyboards: the ones there stay, Android's are added.
+		var have []any
+		if raw, err := os.ReadFile(globalPath); err == nil {
+			doc := map[string]any{}
+			if _, err := plist.Unmarshal(raw, &doc); err == nil {
+				have, _ = doc["AppleKeyboards"].([]any)
+			}
+		}
+		seeded := len(have) == 0
+		if seeded {
+			// None set yet: iOS's own defaults, which a list replaces, come first.
+			have = []any{"en_US", "emoji@sw=Emoji"}
+		}
+		kbs := append([]any{}, have...)
+		for _, k := range want.Keyboards {
+			found := false
+			for _, h := range have {
+				if hs, ok := h.(string); ok && (hs == k || strings.HasPrefix(hs, k+"@")) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				kbs = append(kbs, k)
+			}
+		}
+		if seeded || len(kbs) != len(have) {
+			global["AppleKeyboards"] = kbs
+			global["AppleKeyboardsExpanded"] = 1
+			changed = true
+		}
+	}
 	if changed {
-		if err := mergePlist(filepath.Join(prefs, ".GlobalPreferences.plist"), global); err != nil {
+		if err := mergePlist(globalPath, global); err != nil {
 			return err
 		}
 	}
@@ -210,12 +253,16 @@ func localeCmd(args []string) error {
 	fl.StringVar(&s.TextSize, "textsize", "", "UIContentSizeCategory name, e.g. UICTContentSizeCategoryXL; empty: leave it")
 	fl.StringVar(&s.ReduceMotion, "reducemotion", "", "yes or no: Reduce Motion; empty: leave it")
 	fl.StringVar(&s.BoldText, "boldtext", "", "yes or no: Bold Text; empty: leave it")
+	kbs := fl.String("keyboards", "", "input modes to add to iOS's keyboards, e.g. en_US,de_DE")
 	fl.Parse(args)
 	if *root == "" || fl.NArg() != 0 {
 		usage()
 	}
 	if *langs != "" {
 		s.Languages = strings.Split(*langs, ",")
+	}
+	if *kbs != "" {
+		s.Keyboards = strings.Split(*kbs, ",")
 	}
 	return applyLocale(*root, s)
 }

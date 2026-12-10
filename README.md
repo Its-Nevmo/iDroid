@@ -331,6 +331,11 @@ saved or moved there (Share > Save to Files, from any iOS app) is moved to Andro
 `Download/iOS` folder, with a notification that opens it. "sendtoandroid" in `files/guest-off`
 switches it off. Experimental: not yet tested on a device.
 
+**Keyboards**: iOS gets a keyboard for each of Android's languages (those whose iOS keyboard
+is named by language and region alone, such as German or French), added to the ones iOS has,
+before each boot as Android's languages change. "keyboards" in `files/guest-off` switches it
+off. Experimental: not yet tested on a device.
+
 **Haptics** are experimental: the speaker's driver also gives the audio server a haptic
 actuator, an output device named "Haptics" that is never a default. What is played to it is
 reduced to a strength per IO cycle and written to `/dev/idroid-haptic`; ikernel's haptic link
