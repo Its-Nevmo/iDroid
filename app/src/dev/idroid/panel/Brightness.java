@@ -14,10 +14,15 @@ import android.view.WindowManager;
 final class Brightness implements HostBridge.Handler {
     static final String FILE = "brightness";
     /** Never darker than this: a window at 0 is too dark to find the slider again. */
-    private static final float MIN = 0.02f;
+    private static final float MIN = 0.1f;
 
     private final Activity activity;
     private long seq = -1;
+    // The first level seen in a showing is not applied, only a level that differs from it:
+    // what the slider has moved to. Without a backlight behind the firmware, backboardd's own
+    // idea of the brightness may be anything (0 would make this screen all but black at every
+    // start), and a level left from an earlier run is not this one's.
+    private float baseline = Float.NaN;
 
     Brightness(Activity activity) {
         this.activity = activity;
@@ -31,6 +36,12 @@ final class Brightness implements HostBridge.Handler {
         float level = Float.parseFloat(f[2]);
         if (s == seq || Float.isNaN(level)) return;
         seq = s;
+        if (Float.isNaN(baseline)) {
+            baseline = level;
+            return;
+        }
+        if (Math.abs(level - baseline) < 0.01f) return;
+        baseline = -1;  // moved: every later level is the slider's
         float value = Math.max(MIN, Math.min(1f, level));
         activity.runOnUiThread(() -> {
             WindowManager.LayoutParams lp = activity.getWindow().getAttributes();
