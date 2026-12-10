@@ -152,6 +152,10 @@ installed in iOS and shows on the last Home Screen page. `Installer.java` unpack
 Only apps whose code is not encrypted run: an App Store download is encrypted, a build of
 one's own is not.
 
+Text copied in Android can be pasted in iOS and the other way round: `ClipLink.java` and
+the clipboard bridge in iOS (`guest/clipboard`, the launchd job `dev.idroid.clipboard`) pass
+it through two files in `/private/var/idroid/clipboard`.
+
 iOS's log: `adb shell run-as dev.idroid.panel cat files/ikernel.log`.
 
 ## Development

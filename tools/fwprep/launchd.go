@@ -414,6 +414,19 @@ const installerJobKey = "/System/Library/LaunchDaemons/dev.idroid.installd.plist
 const dnsJobKey = "/System/Library/LaunchDaemons/dev.idroid.dns.plist"
 const mdnsJobKey = "/System/Library/LaunchDaemons/com.apple.mDNSResponder.plist"
 const locationJobKey = "/System/Library/LaunchDaemons/dev.idroid.location.plist"
+const clipboardJobKey = "/System/Library/LaunchDaemons/dev.idroid.clipboard.plist"
+
+// clipboardJob runs the clipboard bridge (guest/clipboard) as the user whose pasteboard it is.
+func clipboardJob() map[string]any {
+	return map[string]any{
+		"Label":            "dev.idroid.clipboard",
+		"ProgramArguments": []any{"/usr/libexec/idroid-pasteboardd"},
+		"UserName":         "mobile",
+		"RunAtLoad":        true,
+		"KeepAlive":        true,
+		"ProcessType":      "Background",
+	}
+}
 
 // locationd is in launchdDisabledLabels: nothing has a location without the location bridge
 // (guest/location), which brings it back, on demand, where the app carries the bridge.
@@ -577,6 +590,20 @@ func ensureOwnJobs(root string) error {
 	}
 	located, err := ensureLocation(root, lds)
 	if err != nil {
+		return err
+	}
+	_, err = os.Stat(filepath.Join(root, "usr/libexec/idroid-pasteboardd"))
+	if err == nil {
+		if want := clipboardJob(); !reflect.DeepEqual(lds[clipboardJobKey], want) {
+			lds[clipboardJobKey] = want
+			changed = true
+		}
+	} else if os.IsNotExist(err) {
+		if lds[clipboardJobKey] != nil {
+			delete(lds, clipboardJobKey)
+			changed = true
+		}
+	} else {
 		return err
 	}
 	if !changed && !located {
