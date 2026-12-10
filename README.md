@@ -283,6 +283,12 @@ changed on Android is handed over as a vCard as the app shows (`ContactsSync`), 
 before. Nothing is deleted on either side. "contacts" in `files/guest-off` switches it off.
 Experimental: not yet tested on a device.
 
+**Text size, Reduce Motion and Bold Text** follow Android's font size, "Remove animations"
+(animator duration scale 0) and bold text setting, written before each boot with the time
+zone and languages (`fwprep locale`), so a change shows at iOS's next start. As with the locale,
+a choice made in iOS's own Settings stays until Android's changes. "accessibility" in
+`files/guest-off` switches it off. Experimental: not yet tested on a device.
+
 **Haptics** are experimental: the speaker's driver also gives the audio server a haptic
 actuator, an output device named "Haptics" that is never a default. What is played to it is
 reduced to a strength per IO cycle and written to `/dev/idroid-haptic`; ikernel's haptic link
