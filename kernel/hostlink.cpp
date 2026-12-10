@@ -245,6 +245,14 @@ void* serve_client(void* arg) {
   return nullptr;
 }
 
+// The listeners, for fork: a child does not serve the panel or the speaker and must not keep
+// their ports. A copy left in a process after the one that served them ended answers a
+// probe that no panel serves — the black screen an app opened at once after closing it
+// showed, where boot took the copy for a running panel and skipped the boot.
+std::mutex g_listen_fds_lock;
+int g_panel_listener = -1;
+int g_audio_listener = -1;
+
 void* listen_main(void*) {
   int ls = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
   int one = 1;
@@ -260,6 +268,10 @@ void* listen_main(void*) {
     return nullptr;
   }
   logf("ikernel: panel link on 127.0.0.1:%d", g_port);
+  {
+    std::lock_guard<std::mutex> hold(g_listen_fds_lock);
+    g_panel_listener = ls;
+  }
   while (true) {
     int fd = accept4(ls, nullptr, nullptr, SOCK_CLOEXEC);
     if (fd < 0) {
@@ -274,6 +286,10 @@ void* listen_main(void*) {
     pthread_detach(thread);
   }
   close(ls);
+  {
+    std::lock_guard<std::mutex> hold(g_listen_fds_lock);
+    g_panel_listener = -1;
+  }
   return nullptr;
 }
 
@@ -369,6 +385,8 @@ void* audio_main(void* arg) {
       ls = -1;
     } else {
       logf("ikernel: audio link on 127.0.0.1:%d", g_port + 1);
+      std::lock_guard<std::mutex> hold(g_listen_fds_lock);
+      g_audio_listener = ls;
     }
   }
   uint32_t format[4] = {};      // the driver's first record; format[0] == 0: not seen yet
@@ -562,6 +580,17 @@ void battery_after_fork(bool child) {
     g_battery_client = g_battery_listener = -1;
   }
   g_battery_fds_lock.unlock();
+}
+
+void listen_before_fork() { g_listen_fds_lock.lock(); }
+
+void listen_after_fork(bool child) {
+  if (child) {
+    if (g_panel_listener >= 0) close(g_panel_listener);
+    if (g_audio_listener >= 0) close(g_audio_listener);
+    g_panel_listener = g_audio_listener = -1;
+  }
+  g_listen_fds_lock.unlock();
 }
 
 void set_input_sink(InputSink sink) { g_sink.store(sink); }
