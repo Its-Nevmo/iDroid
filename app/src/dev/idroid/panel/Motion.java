@@ -17,8 +17,9 @@ import java.io.File;
  * the app is showing. iOS works out which way up it is held from them, and rotates its
  * interface; the app's own window stays portrait, as the phone's panel does.
  *
- * Off with a line "--no-motion" in files/ikernel.args (which also takes the sensors away from
- * iOS); "--no-rotation" there keeps the sensors and leaves iOS portrait.
+ * Off with the word "motion" in files/guest-off, or a line "--no-motion" in files/ikernel.args
+ * (either also takes the sensors away from iOS); "rotation" in guest-off, or "--no-rotation" in
+ * ikernel.args, keeps the sensors and leaves iOS portrait.
  */
 final class Motion implements SensorEventListener {
     private static final String TAG = "iDroid";
@@ -35,7 +36,9 @@ final class Motion implements SensorEventListener {
 
     /** Whether ikernel.args turns the motion sensors off. */
     static boolean disabled(Context c) {
-        return Kernel.lines(new File(Kernel.home(c), "ikernel.args")).contains("--no-motion");
+        File home = Kernel.home(c);
+        return Kernel.lines(new File(home, "ikernel.args")).contains("--no-motion")
+                || GuestFiles.isOff(new File(home, "root"), "motion");
     }
 
     void start(Context c, PanelLink link) {

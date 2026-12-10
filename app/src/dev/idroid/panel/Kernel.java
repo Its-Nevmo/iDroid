@@ -59,6 +59,10 @@ final class Kernel {
         if (firstBootOnCpu) Log.i(TAG, "first boot of this Data volume: on the CPU, then again on the GPU");
         else cmd.addAll(Gpu.start(c, home));  // hardware rendering, where the GPU's host starts
         cmd.addAll(lines(new File(home, "ikernel.args")));
+        // The motion sensors and the orientation sensor, off by word in files/guest-off (Motion).
+        File root = new File(home, "root");
+        if (GuestFiles.isOff(root, "motion")) cmd.add("--no-motion");
+        else if (GuestFiles.isOff(root, "rotation")) cmd.add("--no-rotation");
         java.util.List<String> program = lines(new File(home, "ikernel.run"));
         if (program.isEmpty()) cmd.add("/sbin/launchd"); else cmd.addAll(program);
         try {
