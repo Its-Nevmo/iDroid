@@ -101,14 +101,12 @@ final class Kernel {
     }
 
     /**
-     * Every guest process is an ikernel process of this app (others are not visible in
-     * /proc); the GPU's host and its helpers go with them.
-     */
-    /**
-     * Ends what a boot left: iOS's processes at once, then the GPU's host with SIGTERM, which it
-     * takes as a quiesce, writing its pipeline cache, so the next boot does not compile again what
-     * this one did (seconds of stalls on a driver whose creates are slow). A host that has not
-     * ended in HOST_EXIT_MS is killed. Not on the main thread: boot's callers run it on their own.
+     * Ends what a boot left. Every guest process is an ikernel process of this app (others are
+     * not visible in /proc): they are killed at once, and the GPU's helpers with them. The GPU's
+     * host gets SIGTERM, which it takes as a quiesce, writing its pipeline cache, so the next boot
+     * does not compile again what this one did (seconds of stalls on a driver whose creates are
+     * slow). A host that has not ended in HOST_EXIT_MS is killed. Not on the main thread: boot's
+     * callers run it on their own.
      */
     private static void killAll() {
         File[] entries = new File("/proc").listFiles();
