@@ -29,6 +29,7 @@ public final class MainActivity extends Activity {
     private PanelView panel;
     private HomeReady homeReady;
     private Location location;
+    private ClipLink clip;  // the clipboard, shared with iOS's
     private boolean askedLocation;  // once a showing: a refusal is not asked again until the next
 
     /** The phone's battery is this device's: each change goes to iOS over the panel link. */
@@ -73,6 +74,7 @@ public final class MainActivity extends Activity {
         panel.setLink(link);
         homeReady = new HomeReady(this, panel);
         location = new Location(this);
+        clip = new ClipLink(this);
         android.widget.FrameLayout root = new android.widget.FrameLayout(this);
         root.setBackgroundColor(0xff000000);
         root.addView(panel);
@@ -170,6 +172,7 @@ public final class MainActivity extends Activity {
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (!hasFocus) return;
+        clip.focused();  // Android's clipboard is readable again, and may have changed
         WindowInsetsController c = getWindow().getInsetsController();
         if (c != null) {
             c.hide(WindowInsets.Type.statusBars());
@@ -199,6 +202,7 @@ public final class MainActivity extends Activity {
         mic = new MicLink(this);  // records only while iOS takes input, and only if permitted
         mic.start();
         if (Location.permitted(this)) location.start(this);
+        clip.start();
         // Asked once a showing, together: a refusal is not asked again until the next.
         java.util.ArrayList<String> ask = new java.util.ArrayList<>();
         if (!Location.permitted(this) && !askedLocation) {  // iOS's apps get this device's location (Location)
@@ -226,6 +230,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onStop() {
         location.stop();
+        clip.stop();
         unregisterReceiver(battery);
         mic.stop();
         sound.stop();

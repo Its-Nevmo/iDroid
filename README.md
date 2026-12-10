@@ -158,6 +158,10 @@ the storage of iOS's Files app, once that app has been opened, and "iOS user fol
 `/private/var/mobile`. Files copied there from Android show in iOS's Files app under On My
 iPhone (pull down to refresh), and iOS's files can be opened, shared or saved from Android.
 
+Text copied in Android can be pasted in iOS and the other way round: `ClipLink.java` and
+the clipboard bridge in iOS (`guest/clipboard`, the launchd job `dev.idroid.clipboard`) pass
+it through two files in `/private/var/idroid/clipboard`.
+
 iOS's log: `adb shell run-as dev.idroid.panel cat files/ikernel.log`.
 
 ## Development
