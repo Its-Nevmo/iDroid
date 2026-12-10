@@ -67,18 +67,32 @@ func applyLocale(root string, want localeSettings) error {
 	}
 	v := filepath.Join(root, "private/var")
 	if want.TimeZone != "" && want.TimeZone != last.TimeZone {
-		// The zone's file is looked up by iOS through /usr/share/zoneinfo; one it lacks reads as UTC.
-		if err := os.MkdirAll(filepath.Join(v, "db/timezone"), 0o755); err != nil {
-			return err
+		// The zone's file where the root has it: /usr/share/zoneinfo (a link into the Data
+		// volume's time zone data on a phone, which a restore makes and this root may lack),
+		// else the system volume's own copy. A zone the root has nowhere keeps what is there.
+		target := ""
+		for _, dir := range []string{"/usr/share/zoneinfo/", "/usr/share/zoneinfo.default/"} {
+			if guestFile(root, dir+want.TimeZone) {
+				target = dir + want.TimeZone
+				break
+			}
 		}
-		localtime := filepath.Join(v, "db/timezone/localtime")
-		tmp := localtime + ".new"
-		os.Remove(tmp)
-		if err := os.Symlink("/usr/share/zoneinfo/"+want.TimeZone, tmp); err != nil {
-			return err
-		}
-		if err := os.Rename(tmp, localtime); err != nil {
-			return err
+		if target == "" {
+			fmt.Fprintf(os.Stderr, "fwprep locale: no zone file for %s: the zone stays as it is\n", want.TimeZone)
+			want.TimeZone = last.TimeZone
+		} else {
+			if err := os.MkdirAll(filepath.Join(v, "db/timezone"), 0o755); err != nil {
+				return err
+			}
+			localtime := filepath.Join(v, "db/timezone/localtime")
+			tmp := localtime + ".new"
+			os.Remove(tmp)
+			if err := os.Symlink(target, tmp); err != nil {
+				return err
+			}
+			if err := os.Rename(tmp, localtime); err != nil {
+				return err
+			}
 		}
 	}
 	global := map[string]any{}
@@ -165,4 +179,50 @@ func localeCmd(args []string) error {
 		s.Languages = strings.Split(*langs, ",")
 	}
 	return applyLocale(*root, s)
+}
+
+// guestFile reports whether the guest path p names a regular file in root, following links
+// as iOS would: an absolute target is the root's, and /var and /etc are /private's.
+func guestFile(root, p string) bool {
+	for hops := 0; hops < 16; hops++ {
+		parts := strings.Split(strings.TrimPrefix(p, "/"), "/")
+		cur := "/"
+		relinked := false
+		for i, part := range parts {
+			if part == "" || part == "." {
+				continue
+			}
+			if part == ".." {
+				cur = filepath.Dir(cur)
+				continue
+			}
+			next := filepath.Join(cur, part)
+			if next == "/var" || next == "/etc" || next == "/tmp" {
+				next = "/private" + next
+			}
+			host := filepath.Join(root, next)
+			fi, err := os.Lstat(host)
+			if err != nil {
+				return false
+			}
+			if fi.Mode()&os.ModeSymlink != 0 {
+				t, err := os.Readlink(host)
+				if err != nil {
+					return false
+				}
+				if !strings.HasPrefix(t, "/") {
+					t = filepath.Join(cur, t)
+				}
+				p = filepath.Join(append([]string{t}, parts[i+1:]...)...)
+				relinked = true
+				break
+			}
+			cur = next
+		}
+		if !relinked {
+			fi, err := os.Stat(filepath.Join(root, cur))
+			return err == nil && fi.Mode().IsRegular()
+		}
+	}
+	return false
 }

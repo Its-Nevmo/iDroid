@@ -9,9 +9,9 @@
 // Each is a first line "1 SEQ", then the text, UTF-8, to the end of the file. SEQ grows with
 // each new text from that side.
 //
-// Here, the general pasteboard is asked for its change count a few times a second (a process
-// without a UI gets no change notifications): when it changes and holds text that did not
-// come from Android, the text goes to from-ios. A new to-ios becomes the pasteboard's string.
+// Here, the general pasteboard is asked for its change count once a second, from half a
+// minute after the daemon starts (a process without a UI gets no change notifications):
+// when it changes and holds text that did not come from Android, the text goes to from-ios. A new to-ios becomes the pasteboard's string.
 // Neither side sends back the text it was just given, so nothing loops.
 //
 // Reading the pasteboard of another app is what iOS asks the user about ("Allow Paste"); a
@@ -26,6 +26,7 @@
 
 static NSString* const kDir = @"/private/var/idroid/clipboard";
 static const size_t kMaxText = 1 << 20;  // a megabyte of text; more is not sent either way
+static const int kStartDelay = 30;       // seconds after the daemon starts
 
 static long long g_in_seq = -1;   // the last to-ios taken
 static long long g_out_seq;       // the last from-ios written
@@ -101,7 +102,10 @@ int main(void) {
     fprintf(stderr, "idroid-pasteboardd: watching %s\n", kDir.UTF8String);
     dispatch_queue_t q = dispatch_get_main_queue();
     dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, q);
-    dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, 0), NSEC_PER_SEC / 2, NSEC_PER_SEC / 8);
+    // Not during the boot itself (the pasteboard server starts for this daemon's first ask,
+    // and a first boot runs on the CPU): from kStartDelay on, once a second.
+    dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, kStartDelay * (int64_t)NSEC_PER_SEC),
+                              NSEC_PER_SEC, NSEC_PER_SEC / 4);
     dispatch_source_set_event_handler(timer, ^{
       @autoreleasepool {
         step();

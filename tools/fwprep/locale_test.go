@@ -33,12 +33,23 @@ func TestApplyLocale(t *testing.T) {
 	if err := writePlist(global, map[string]any{"Other": "kept"}); err != nil {
 		t.Fatal(err)
 	}
+	zones := filepath.Join(root, "usr/share/zoneinfo.default/America")
+	if err := os.MkdirAll(zones, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(zones, "Chicago"), []byte("TZif"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// As a phone has it: /usr/share/zoneinfo -> the Data volume's data, which this root lacks.
+	if err := os.Symlink("/var/db/timezone/zoneinfo", filepath.Join(root, "usr/share/zoneinfo")); err != nil {
+		t.Fatal(err)
+	}
 	want := localeSettings{TimeZone: "America/Chicago", Locale: "en_US", Languages: []string{"en-US", "de-DE"}, Hour24: "yes", Dark: "yes"}
 	if err := applyLocale(root, want); err != nil {
 		t.Fatal(err)
 	}
 	link, err := os.Readlink(filepath.Join(root, "private/var/db/timezone/localtime"))
-	if err != nil || link != "/usr/share/zoneinfo/America/Chicago" {
+	if err != nil || link != "/usr/share/zoneinfo.default/America/Chicago" {
 		t.Fatalf("localtime -> %q, %v", link, err)
 	}
 	doc := readDict(t, global)
@@ -78,5 +89,40 @@ func TestApplyLocaleRejects(t *testing.T) {
 		if err := applyLocale(t.TempDir(), s); err == nil {
 			t.Errorf("%#v accepted", s)
 		}
+	}
+}
+
+func TestGuestFile(t *testing.T) {
+	root := t.TempDir()
+	for _, d := range []string{"private/var/db/timezone/tz/2026a/zoneinfo/Europe", "usr/share"} {
+		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "private/var/db/timezone/tz/2026a/zoneinfo/Europe/Berlin"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	os.Symlink("/var/db/timezone/zoneinfo", filepath.Join(root, "usr/share/zoneinfo"))
+	os.Symlink("tz/2026a/zoneinfo", filepath.Join(root, "private/var/db/timezone/zoneinfo"))
+	if !guestFile(root, "/usr/share/zoneinfo/Europe/Berlin") {
+		t.Error("Berlin not found through the links")
+	}
+	if guestFile(root, "/usr/share/zoneinfo/Europe/Paris") || guestFile(root, "/usr/share/zoneinfo/Europe") {
+		t.Error("a missing file or a folder found")
+	}
+	// A loop ends.
+	os.Symlink("/loop", filepath.Join(root, "loop"))
+	if guestFile(root, "/loop/x") {
+		t.Error("loop")
+	}
+}
+
+func TestApplyLocaleNoZone(t *testing.T) {
+	root := t.TempDir()
+	if err := applyLocale(root, localeSettings{TimeZone: "Mars/Olympus"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, "private/var/db/timezone/localtime")); !os.IsNotExist(err) {
+		t.Fatalf("a zone the root lacks was linked: %v", err)
 	}
 }
