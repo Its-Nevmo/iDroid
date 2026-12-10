@@ -1,7 +1,10 @@
 # The camera (experimental)
 
-Status: the transport works off-device (a loopback test of ikernel's link); the device test
-is the probe below. Nothing of iOS's own camera stack reads the frames yet.
+Status: stage 1, the transport, works off-device (a loopback test of ikernel's link); the
+device test is the probe below. Stage 2, the camera shim, gives frames to apps that take them
+through AVFoundation's video data output or preview layer; it is off unless switched on per
+app. iOS's own camera stack (cameracaptured, the ISP) still reads nothing. Neither stage has
+run on a device yet.
 
 ## What exists
 
@@ -18,7 +21,36 @@ is the probe below. Nothing of iOS's own camera stack reads the frames yet.
   job that runs once a boot and exits at once unless asked. It is the switch: no request, no
   camera.
 
-## Trying it (Windows PowerShell, adb)
+- **The camera shim** (`guest/camera/idroid-camshim.m`, built by the same script into
+  `/usr/lib/idroid/libidroidcam.dylib`): ikernel inserts it (DYLD_INSERT_LIBRARIES) only into
+  the programs that `--camera-apps` names. In such a program it answers AVCaptureDevice's
+  lookups, when they find nothing, with a back and a front camera of its own, and access as
+  granted; a session given that camera's input does not start the firmware's capture but reads
+  `/dev/idroid-camera` at 1280x720, 30 fps; each frame goes to every
+  AVCaptureVideoDataOutput delegate (full-range NV12, or 32BGRA where the output's
+  videoSettings ask for it) and into every AVCaptureVideoPreviewLayer of the session as an
+  IOSurface. Not answered: still photos (AVCapturePhotoOutput), movie files, focus, exposure,
+  zoom, torch, and rotation (frames are in the sensor's orientation).
+
+## Trying the shim
+
+The switch is two lines in the app's `files/ikernel.args`: the option, then the programs'
+executable names, comma-separated (an app's executable, as in its bundle; `Camera` for the
+firmware's Camera app, which also uses photo output, so expect it to show the preview at most).
+`IDROID_CAMERA_DEFAULT=front` through `--guest-env` makes the default camera the front one.
+
+```powershell
+adb shell "run-as dev.idroid.panel sh -c 'printf \"--camera-apps\nCamera\n\" >> files/ikernel.args'"
+# swipe iDroid away, open it again, open the app; allow the camera when Android asks
+adb shell run-as dev.idroid.panel grep camera files/ikernel.log
+# to switch it off: remove those two lines
+adb shell run-as dev.idroid.panel cat files/ikernel.args
+```
+
+The shim writes `idroid-camshim:` lines to the app's stderr, which reach the log with
+`--log trap` and `--only` naming the app (README, "Things that cost time").
+
+## Trying the probe (Windows PowerShell, adb)
 
 ```powershell
 adb shell run-as dev.idroid.panel touch files/root/private/var/idroid/camera-probe
@@ -50,11 +82,9 @@ iPhone14,7) and the ISP's own firmware, with `appleh13camerad` for its calibrati
 
 ## Paths from here, cheapest first
 
-1. **Frames into apps that use AVCaptureVideoDataOutput**: a library injected into an app
-   (ikernel already sets a program's environment) that answers AVCaptureDevice discovery
-   with one device and drives the app's sample-buffer delegate from `/dev/idroid-camera`,
-   wrapping NV12 in IOSurface-backed CVPixelBuffers. Works for apps built for it; Camera.app
-   and FaceTime use more of AVFoundation than such a shim answers.
+1. **Frames into apps that use AVCaptureVideoDataOutput**: the camera shim (stage 2, above).
+   Next for it: AVCapturePhotoOutput (a still from the latest frame, as JPEG/HEIC through
+   ImageIO), rotation from the preview layer's connection, and the device's formats.
 2. **A FigCaptureSource of our own inside cameracaptured**: replace the source the capture
    graph gets from the ISP with one that reads the device. Every app would see a camera, but
    it means the private CMCapture interfaces of this exact firmware, found by disassembly.
