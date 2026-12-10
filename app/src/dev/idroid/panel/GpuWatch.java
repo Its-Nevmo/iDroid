@@ -78,7 +78,7 @@ final class GpuWatch implements Runnable {
         }
         Log.w(TAG, "the GPU cannot build iOS's pipelines here: booting on the CPU (no-gpu)");
         panel.setStatus(app.getString(R.string.status_no_gpu), app.getString(R.string.status_no_gpu_detail));
-        Kernel.boot(app);  // it kills what is left of this boot first
+        Kernel.reboot(app);  // boot() alone would find this one still running
     }
 
     /** Says `what` in the first 64 KiB of the log (it grows: the boot's own messages are there). */

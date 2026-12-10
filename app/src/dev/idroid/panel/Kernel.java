@@ -76,6 +76,16 @@ final class Kernel {
     }
 
     /**
+     * Stops what is left of the boot under way and boots again, where boot() would find it
+     * still running and say nothing changed: the GPU's fallback (GpuWatch) does.
+     */
+    static synchronized State reboot(Context c) {
+        killAll();
+        process = null;
+        return boot(c);
+    }
+
+    /**
      * For debugging, two files beside the root, absent normally, one argument per line:
      * ikernel.args, options for ikernel (tracing and the like), and ikernel.run, a guest
      * program and its arguments to run instead of launchd (a test, in the app's sandbox).
