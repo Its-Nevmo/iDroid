@@ -627,6 +627,11 @@ bool motion_read(MotionShared* out) {
 constexpr uint32_t kUsagePageAppleVendor = 0xFF00, kUsageAccelerometer = 3, kUsageGyro = 9;
 constexpr uint32_t kUsagePageSensor = 0x20, kUsageSensorAccel3D = 0x73, kUsageSensorGyro3D = 0x76,
                    kUsageSensorDeviceOrientation = 0x8A;
+// The Apple vendor motion page (AppleHIDUsageTables.h) and its first usage; the device
+// orientations are its usages 0x64..0x6A (CoreMotion's CMDeviceOrientation, ambiguous first).
+constexpr uint32_t kUsagePageAppleVendorMotion = 0xFF0C, kUsageAppleVendorMotion = 0x01;
+constexpr uint32_t kUsageDeviceOrientationFirst = 0x64;
+constexpr uint32_t kHidEventOrientation = 10, kHidEventAccelerometer = 13, kHidEventGyro = 20;  // IOHIDEventType
 
 bool g_motion_watching = false;  // this process runs the thread that feeds its motion services
 
@@ -676,15 +681,40 @@ void add_motion() {
     const char* product;
     uint32_t page, usage;
     Value usages;
+    uint32_t event_type;  // IOHIDEventType: what its queue carries
   };
   const Spec specs[] = {
       {"accel", "Accelerometer", kUsagePageAppleVendor, kUsageAccelerometer,
-       pairs({{kUsagePageAppleVendor, kUsageAccelerometer}, {kUsagePageSensor, kUsageSensorAccel3D}})},
+       pairs({{kUsagePageAppleVendor, kUsageAccelerometer}, {kUsagePageSensor, kUsageSensorAccel3D}}),
+       kHidEventAccelerometer},
       {"gyro", "Gyro", kUsagePageAppleVendor, kUsageGyro,
-       pairs({{kUsagePageAppleVendor, kUsageGyro}, {kUsagePageSensor, kUsageSensorGyro3D}})},
+       pairs({{kUsagePageAppleVendor, kUsageGyro}, {kUsagePageSensor, kUsageSensorGyro3D}}), kHidEventGyro},
+      // Also under the Apple vendor motion page, where the device-orientation usages are: a
+      // client that looks for the motion coprocessor's orientation by that page finds it too.
       {"orientation", "Device Orientation", kUsagePageSensor, kUsageSensorDeviceOrientation,
-       pairs({{kUsagePageSensor, kUsageSensorDeviceOrientation}})},
+       pairs({{kUsagePageSensor, kUsageSensorDeviceOrientation}, {kUsagePageAppleVendorMotion, kUsageAppleVendorMotion}}),
+       kHidEventOrientation},
   };
+  // The properties IOHIDEventDriver gives a service with device-orientation elements: the
+  // elements, under "DeviceOrientation", one input per CoreMotion usage.
+  Value orientation_elements;
+  orientation_elements.t = Value::kArray;
+  for (uint32_t u = 0; u <= kOrientFaceDown; ++u) {
+    Value e;
+    e.t = Value::kDict;
+    e.dict = {{"ElementCookie", motion_number(1 + u)},
+              {"Type", motion_number(1)},  // kIOHIDElementTypeInput_Misc
+              {"UsagePage", motion_number(kUsagePageAppleVendorMotion)},
+              {"Usage", motion_number(kUsageDeviceOrientationFirst + u)},
+              {"Min", motion_number(0)},
+              {"Max", motion_number(1)},
+              {"ReportSize", motion_number(1)},
+              {"ReportCount", motion_number(1)}};
+    orientation_elements.arr.push_back(e);
+  }
+  Value orientation_props;
+  orientation_props.t = Value::kDict;
+  orientation_props.dict = {{"Elements", orientation_elements}};
   for (const Spec& s : specs) {
     if (s.page == kUsagePageSensor && !g_rotation_enabled) continue;
     Node n;
@@ -708,7 +738,10 @@ void add_motion() {
                     {"PrimaryUsagePage", motion_number(s.page)},
                     {"PrimaryUsage", motion_number(s.usage)},
                     {"DeviceUsagePairs", s.usages},
-                    {"ReportInterval", motion_number(20000)}};  // us: the app's rate
+                    {"ReportInterval", motion_number(20000)},  // us: the app's rate
+                    // As IOHIDEventDriver publishes it: the event types the service sends.
+                    {"SupportedHIDEventMask", motion_number(1ull << s.event_type)}};
+    if (s.event_type == kHidEventOrientation) n.props.dict.push_back({"DeviceOrientation", orientation_props});
     n.parent = platform;
     g_nodes[platform].children.push_back(static_cast<int>(g_nodes.size()));
     g_nodes.push_back(std::move(n));
@@ -1689,9 +1722,7 @@ struct HidOrientationEventData {  // 56 bytes
 };
 static_assert(sizeof(HidOrientationEventData) == 56);
 
-constexpr uint32_t kHidEventOrientation = 10, kHidEventAccelerometer = 13, kHidEventGyro = 20;  // IOHIDEventType
 constexpr uint32_t kHidOrientationTypeCMUsage = 3;  // IOHIDOrientationType: polar, quaternion, tilt, CM usage
-constexpr uint32_t kUsageDeviceOrientationFirst = 0x64;  // 0xFF0C: ambiguous, portrait, ... face down
 
 uint32_t g_motion_sequence = 0;
 
