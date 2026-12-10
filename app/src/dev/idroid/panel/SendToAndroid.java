@@ -32,7 +32,8 @@ import java.util.Map;
  * Files, from any app) goes to Android's Download/iOS folder, is taken out of the folder, and is
  * announced with a notification that opens it. A look every few seconds, for the life of the
  * app's process; a file is taken once its size has held for one look. Off with "sendtoandroid"
- * in files/guest-off.
+ * in files/guest-off. Safari's downloads are copied there as well (copyDownloads; off with
+ * "downloads").
  */
 final class SendToAndroid {
     private static final String TAG = "iDroid";
@@ -43,6 +44,7 @@ final class SendToAndroid {
 
     private final Context context;
     private final Map<String, Long> sizes = new HashMap<>();
+    private boolean downloads;  // Safari's downloads are copied too
     private Handler handler;
 
     private SendToAndroid(Context c) {
@@ -53,6 +55,7 @@ final class SendToAndroid {
         if (instance != null || android.os.Build.VERSION.SDK_INT < 29) return;
         if (GuestFiles.isOff(new File(Kernel.home(c), "root"), "sendtoandroid")) return;
         instance = new SendToAndroid(c);
+        instance.downloads = !GuestFiles.isOff(new File(Kernel.home(c), "root"), "downloads");
         HandlerThread t = new HandlerThread("send-to-android");
         t.start();
         instance.handler = new Handler(t.getLooper());
@@ -84,10 +87,43 @@ final class SendToAndroid {
                     }
                 }
             }
+            if (storage != null && downloads) copyDownloads(new File(storage, "Downloads"));
         } catch (RuntimeException e) {
             Log.w(TAG, "send to Android: look failed", e);
         }
         handler.postDelayed(this::look, PERIOD_MS);
+    }
+
+    /**
+     * Safari's downloads (On My iPhone/Downloads), copied to Download/iOS as they finish: files
+     * there modified after the mark (set to the first run's time), once their size has held for
+     * one look. They stay in iOS.
+     */
+    private void copyDownloads(File dir) {
+        File[] files = dir.listFiles(File::isFile);
+        if (files == null) return;
+        android.content.SharedPreferences prefs = context.getSharedPreferences("send-to-android", Context.MODE_PRIVATE);
+        long since = prefs.getLong("downloads-since", 0);
+        if (since == 0) {
+            prefs.edit().putLong("downloads-since", System.currentTimeMillis()).apply();
+            return;
+        }
+        long newest = since;
+        boolean settling = false;
+        for (File f : files) {
+            long m = f.lastModified();
+            if (f.getName().startsWith(".") || m <= since) continue;
+            Long before = sizes.put(f.getPath(), f.length());
+            if (before == null || before != f.length() || f.length() == 0) {
+                settling = true;
+                continue;
+            }
+            sizes.remove(f.getPath());
+            Uri u = export(f);
+            if (u != null) announce(f.getName(), u);
+            newest = Math.max(newest, m);
+        }
+        if (!settling && newest > since) prefs.edit().putLong("downloads-since", newest).apply();
     }
 
     static String mime(String name) {

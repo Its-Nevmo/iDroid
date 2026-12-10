@@ -328,8 +328,10 @@ the app it is from.
 
 **Send to Android**: iOS's Files app gets a folder "Send to Android" in On My iPhone. A file
 saved or moved there (Share > Save to Files, from any iOS app) is moved to Android's
-`Download/iOS` folder, with a notification that opens it. "sendtoandroid" in `files/guest-off`
-switches it off. Experimental: not yet tested on a device.
+`Download/iOS` folder, with a notification that opens it. Files Safari downloads (On My
+iPhone/Downloads) are copied there too as they finish, and stay in iOS. "sendtoandroid" in
+`files/guest-off` switches both off, "downloads" only the copying of downloads. Experimental:
+not yet tested on a device.
 
 **Keyboards**: iOS gets a keyboard for each of Android's languages (those whose iOS keyboard
 is named by language and region alone, such as German or French), added to the ones iOS has,
