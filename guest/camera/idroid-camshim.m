@@ -43,7 +43,7 @@ static void say(NSString* what) { fprintf(stderr, "idroid-camshim: %s\n", what.U
 // ---- the device ----
 
 // AVCaptureDevice has no public initializer: instances of this subclass are made with
-// class_createInstance and answer what apps ask of a camera.
+// +alloc alone (no initializer runs) and answer what apps ask of a camera.
 @interface IDroidCaptureDevice : AVCaptureDevice
 @property(nonatomic) AVCaptureDevicePosition idroidPosition;
 @end
@@ -89,7 +89,7 @@ static IDroidCaptureDevice* device_at(AVCaptureDevicePosition position) {
   int i = position == AVCaptureDevicePositionFront ? 1 : 0;
   @synchronized([IDroidCaptureDevice class]) {
     if (!g_devices[i]) {
-      IDroidCaptureDevice* d = class_createInstance([IDroidCaptureDevice class], 0);
+      IDroidCaptureDevice* d = [IDroidCaptureDevice alloc];
       d.idroidPosition = i ? AVCaptureDevicePositionFront : AVCaptureDevicePositionBack;
       g_devices[i] = d;
     }
@@ -113,7 +113,7 @@ static NSArray* all_devices(void) {
 @end
 
 static IDroidDeviceInput* input_for(IDroidCaptureDevice* device) {
-  IDroidDeviceInput* in = class_createInstance([IDroidDeviceInput class], 0);
+  IDroidDeviceInput* in = [IDroidDeviceInput alloc];
   in.idroidDevice = device;
   return in;
 }
