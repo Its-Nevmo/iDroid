@@ -101,10 +101,26 @@ final class Kernel {
      */
     private static boolean panelAnswers() {
         try (Socket s = new Socket()) {
-            s.connect(new InetSocketAddress("127.0.0.1", PanelLink.PORT), 300);
-            s.setSoTimeout(300);
+            try {
+                s.connect(new InetSocketAddress("127.0.0.1", PanelLink.PORT), 300);
+            } catch (java.net.SocketTimeoutException e) {
+                // A listener that did not take the connection in time (a busy one): taken
+                // for a panel, so a live guest is not ended for a slow probe.
+                return true;
+            } catch (IOException e) {
+                return false;  // nothing listens
+            }
+            s.setSoTimeout(500);
             byte[] h = new byte[16];
-            new java.io.DataInputStream(s.getInputStream()).readFully(h);
+            try {
+                new java.io.DataInputStream(s.getInputStream()).readFully(h);
+            } catch (java.net.SocketTimeoutException e) {
+                // It accepted and is slow to speak: taken for a panel, so a live guest is
+                // not ended for a probe that was too quick.
+                return true;
+            } catch (IOException e) {
+                return false;  // accepted and closed: not a panel
+            }
             int magic = java.nio.ByteBuffer.wrap(h).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt();
             return magic == 0x57504449  /* 'IDPW' */ || magic == 0x42464449  /* 'IDFB' */;
         } catch (IOException e) {

@@ -255,6 +255,10 @@ int g_audio_listener = -1;
 
 void* listen_main(void*) {
   int ls = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  if (ls >= 0) {  // tracked before bind: a fork there must not miss it
+    std::lock_guard<std::mutex> hold(g_listen_fds_lock);
+    g_panel_listener = ls;
+  }
   int one = 1;
   setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
   sockaddr_in sa{};
@@ -264,14 +268,12 @@ void* listen_main(void*) {
   if (ls < 0 || bind(ls, reinterpret_cast<sockaddr*>(&sa), sizeof sa) != 0 || listen(ls, 4) != 0) {
     // Another process has the panel (a second framebuffer client), or no network.
     logf("ikernel: panel link: cannot listen on 127.0.0.1:%d: errno %d", g_port, errno);
-    if (ls >= 0) close(ls);
+    std::lock_guard<std::mutex> hold(g_listen_fds_lock);
+    if (g_panel_listener == ls) g_panel_listener = -1;
+    if (ls >= 0) close(ls);  // under the lock: the number cannot be taken by another open first
     return nullptr;
   }
   logf("ikernel: panel link on 127.0.0.1:%d", g_port);
-  {
-    std::lock_guard<std::mutex> hold(g_listen_fds_lock);
-    g_panel_listener = ls;
-  }
   while (true) {
     int fd = accept4(ls, nullptr, nullptr, SOCK_CLOEXEC);
     if (fd < 0) {
@@ -285,10 +287,10 @@ void* listen_main(void*) {
     }
     pthread_detach(thread);
   }
-  close(ls);
   {
     std::lock_guard<std::mutex> hold(g_listen_fds_lock);
-    g_panel_listener = -1;
+    if (g_panel_listener == ls) g_panel_listener = -1;
+    close(ls);
   }
   return nullptr;
 }
@@ -373,6 +375,10 @@ void* audio_main(void* arg) {
   int ls = -1;
   if (g_port > 0) {
     ls = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (ls >= 0) {
+      std::lock_guard<std::mutex> hold(g_listen_fds_lock);
+      g_audio_listener = ls;
+    }
     int one = 1;
     setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
     sockaddr_in sa{};
@@ -381,12 +387,14 @@ void* audio_main(void* arg) {
     sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     if (ls < 0 || bind(ls, reinterpret_cast<sockaddr*>(&sa), sizeof sa) != 0 || listen(ls, 1) != 0) {
       logf("ikernel: audio link: cannot listen on 127.0.0.1:%d: errno %d", g_port + 1, errno);
-      if (ls >= 0) close(ls);
+      {
+        std::lock_guard<std::mutex> hold(g_listen_fds_lock);
+        if (g_audio_listener == ls) g_audio_listener = -1;
+        if (ls >= 0) close(ls);
+      }
       ls = -1;
     } else {
       logf("ikernel: audio link on 127.0.0.1:%d", g_port + 1);
-      std::lock_guard<std::mutex> hold(g_listen_fds_lock);
-      g_audio_listener = ls;
     }
   }
   uint32_t format[4] = {};      // the driver's first record; format[0] == 0: not seen yet
@@ -463,7 +471,11 @@ void* audio_main(void* arg) {
     }
   }
   drop_client();
-  if (ls >= 0) close(ls);
+  {
+    std::lock_guard<std::mutex> hold(g_listen_fds_lock);
+    if (g_audio_listener == ls) g_audio_listener = -1;
+    if (ls >= 0) close(ls);
+  }
   close(in);
   return nullptr;
 }
