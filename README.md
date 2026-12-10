@@ -161,7 +161,10 @@ iPhone (pull down to refresh), and iOS's files can be opened, shared or saved fr
 
 Text copied in Android can be pasted in iOS and the other way round: `ClipLink.java` and
 the clipboard bridge in iOS (`guest/clipboard`, the launchd job `dev.idroid.clipboard`) pass
-it through two files in `/private/var/idroid/clipboard`.
+it through two files in `/private/var/idroid/clipboard`. Copied images go both ways too
+(PNG or JPEG; an image copied in iOS is pasted in Android from the app's `ClipImages`
+provider); "clipboard-images" in `files/guest-off` keeps the clipboard to text. Images are
+experimental: not yet tested on a device.
 
 iOS's log: `adb shell run-as dev.idroid.panel cat files/ikernel.log`.
 

@@ -159,6 +159,12 @@
             </intent-filter>
         </activity>
         <!-- iOS's files in Android's Files app and file pickers (IosFiles). -->
+        <!-- The image last copied in iOS, for the app Android's clipboard pastes it into (ClipImages). -->
+        <provider
+            android:name=".ClipImages"
+            android:authorities="dev.idroid.panel.clipimages"
+            android:exported="false"
+            android:grantUriPermissions="true" />
         <provider
             android:name=".IosFiles"
             android:authorities="dev.idroid.panel.files"
