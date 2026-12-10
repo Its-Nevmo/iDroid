@@ -152,6 +152,12 @@ installed in iOS and shows on the last Home Screen page. `Installer.java` unpack
 Only apps whose code is not encrypted run: an App Store download is encrypted, a build of
 one's own is not.
 
+iOS's files show in Android's Files app and in every app's file picker, under iDroid
+(`IosFiles.java`, a documents provider, as Twoyi shows its guest's storage): "On My iPhone",
+the storage of iOS's Files app, once that app has been opened, and "iOS user folder",
+`/private/var/mobile`. Files copied there from Android show in iOS's Files app under On My
+iPhone (pull down to refresh), and iOS's files can be opened, shared or saved from Android.
+
 iOS's log: `adb shell run-as dev.idroid.panel cat files/ikernel.log`.
 
 ## Development
