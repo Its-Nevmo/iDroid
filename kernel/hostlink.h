@@ -58,6 +58,13 @@
 // pixels in records of at most kCameraChunk bytes. A frame the guest has no room for loses
 // its remaining records: a header that comes before a frame is whole starts a new one. The
 // process that opens the device serves the socket.
+//
+// The vibrator ends at a fifth socket, on the port after the camera's. The audio driver in
+// the guest (guest/audio) opens /dev/idroid-haptic and writes 16-byte records to it, u32
+// 'IDHP', u32 milliseconds, u32 strength (1..255; 0: stop), u32 0, as what the audio server
+// plays to the haptic actuator comes and goes. The socket's client gets each record as it is
+// (one that the client's socket has no room for is lost: a late buzz is worse than none). The
+// process that opens the device (audiomxd) serves the socket.
 #pragma once
 #include <cstdint>
 
@@ -128,5 +135,11 @@ inline constexpr uint32_t kCameraNV12 = 0;
 inline constexpr uint32_t kCameraChunk = 32768;
 inline constexpr uint32_t kCameraMaxSide = 4096;
 int camera_open(bool cloexec);
+
+// Opens the vibrator (kHapticDevice in devfs): the records to write. Writes never wait. -1
+// with errno on failure.
+inline constexpr char kHapticDevice[] = "/dev/idroid-haptic";
+inline constexpr uint32_t kHapticMagic = 0x50484449;  // 'IDHP'
+int haptic_open(bool cloexec);
 
 }  // namespace idroid::hostlink
