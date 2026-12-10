@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 # Builds the Android app (app/) into build/apk/idroid.apk with the SDK's command line
 # tools (no Gradle). The app carries ikernel (build/android/ikernel, scripts/build.sh) as
 # a native library: the one place in a package an app may execute a file from.
@@ -62,7 +64,7 @@ else
 fi
 # GuestFiles installs the bundled daemons in /usr/libexec and registers their jobs.
 mkdir -p "$O/assets/daemons"
-for daemon in build/guest-installer/idroid-installd build/guest-dns/idroid-dns; do
+for daemon in build/guest-installer/idroid-installd build/guest-dns/idroid-dns build/guest-location/idroid-locationd; do
   if [ -f "$daemon" ]; then
     cp "$daemon" "$O/assets/daemons/"
   else

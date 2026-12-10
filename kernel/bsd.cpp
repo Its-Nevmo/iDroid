@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // BSD system calls.
 #include <dirent.h>
 #include <fcntl.h>
@@ -1320,19 +1322,28 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         return Sys::ok();
       }
       if (policy && strcmp(policy, "Sandbox") == 0 && call == 4) {
-        // sandbox_container_path_for_pid / _for_audit_token: {pid, pidversion, buffer, size, 1}.
+        // sandbox_container_path_for_pid / _for_audit_token: {pid, pidversion, buffer, size,
+        // is_audit_token}. Real XNU returns ENOTSUP when the process has no container, and
+        // writes the container path + returns 0 when it does.
         uint64_t args[4];
         if (!vm::range_in_guest(a[2], sizeof args)) return Sys::fail(d::EFAULT_);
         memcpy(args, gp<uint8_t>(a[2]), sizeof args);
-        char path[proc::kContainerSize];
-        int32_t pid = static_cast<int32_t>(args[0]);
-        proc::container_path(pid, path, sizeof path);
-        ILOG(kPath, "sandbox: container caller %d pid %d size %llu path %s", proc::self_pid(), pid,
-             (unsigned long long)args[3], path);
-        size_t n = strlen(path) + 1;
-        if (args[3] < n) return Sys::fail(d::ERANGE_);
-        if (!vm::range_in_guest(args[2], n)) return Sys::fail(d::EFAULT_);
-        memcpy(gp<char>(args[2]), path, n);
+        if (args[3] && !vm::range_in_guest(args[2], args[3])) return Sys::fail(d::EFAULT_);
+        char cpath[512];
+        if (!proc::container_of_pid(static_cast<int32_t>(args[0]), cpath, sizeof cpath))
+          return Sys::fail(d::ENOTSUP_);
+        size_t need = strlen(cpath) + 1;
+        if (args[3] < need) return Sys::fail(d::ENOMEM_);
+        memcpy(gp<char>(args[2]), cpath, need);
+        return Sys::ok();
+      }
+      if (policy && strcmp(policy, "Sandbox") == 0 && call == 0x42) {
+        // sandbox_set_container_path_for_audit_token: {pid, pidversion, path_ptr}.
+        uint64_t args[3];
+        if (!vm::range_in_guest(a[2], sizeof args)) return Sys::fail(d::EFAULT_);
+        memcpy(args, gp<uint8_t>(a[2]), sizeof args);
+        if (args[2] && vm::range_in_guest(args[2], 1))
+          proc::set_container(static_cast<int32_t>(args[0]), gstr(args[2]));
         return Sys::ok();
       }
       if (policy && strcmp(policy, "Sandbox") == 0 && (call == 0 || call == 1 || call == 0x1e)) {

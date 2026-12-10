@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // gpu-host: the GPU's host process for ikernel's guests.
 //
 //   gpu-host [-v] [--display RELAY [--mode WxH]] [--surface-ram MiB] SOCKET
@@ -925,6 +927,32 @@ class Host {
     if (load32(ring0_submit() + kConsumerIdle) == 1) write_reg(RGFX_REG_DOORBELL, RGFX_CONTROL_RING_ID);
   }
 
+  // A pipeline the device would not make: what draws with it stays blank or garbled (a
+  // wallpaper, a widget), or its process aborts. Said without --verbose, with the client and
+  // the function, at most 64 times a run.
+  void pipeline_refused(const std::string& client, uint32_t type, const uint8_t* message, uint64_t size,
+                        uint32_t status, int32_t r) {
+    static std::atomic<uint32_t> refused{0};
+    uint32_t n = ++refused;
+    if (n > 64) return;
+    std::string name;
+    if (type == RGFX_CMD_RENDER_PIPELINE_CREATE && size >= sizeof(RgfxRenderPipelineCreate)) {
+      RgfxRenderPipelineCreate m;
+      memcpy(&m, message, sizeof m);
+      if (m.fragment_name_offset <= size && m.fragment_name_len <= size - m.fragment_name_offset)
+        name.assign(reinterpret_cast<const char*>(message) + m.fragment_name_offset, m.fragment_name_len);
+    } else if (type == RGFX_CMD_COMPUTE_PIPELINE_CREATE && size >= sizeof(RgfxComputePipelineCreate)) {
+      RgfxComputePipelineCreate m;
+      memcpy(&m, message, sizeof m);
+      if (m.name_offset <= size && m.name_len <= size - m.name_offset)
+        name.assign(reinterpret_cast<const char*>(message) + m.name_offset, m.name_len);
+    }
+    say("pipeline refused: client %s, %s pipeline %s: status %u, call %#x%s", client.c_str(),
+        type == RGFX_CMD_RENDER_PIPELINE_CREATE ? "render" : type == RGFX_CMD_COMPUTE_PIPELINE_CREATE ? "compute" : "other",
+        name.empty() ? "(unnamed)" : name.c_str(), status, static_cast<uint32_t>(r),
+        n == 64 ? " (no more of these this run)" : "");
+  }
+
   static uint32_t status_of(const std::vector<uint8_t>& reply) {
     RgfxComplete complete = {};
     if (reply.size() < sizeof complete) return RGFX_STATUS_INVALID_ARGUMENT;
@@ -1417,6 +1445,9 @@ class Host {
           destroy.obj_id = obj_id;
           post(bytes_of(destroy));
         }
+        if (reply_type == RGFX_EVT_PIPELINE_REFLECTION &&
+            (r != kIOReturnSuccess || status_of(reply) != RGFX_STATUS_OK))
+          pipeline_refused(c.name, type, struct_in, size, r == kIOReturnSuccess ? status_of(reply) : 0, r);
         if (r != kIOReturnSuccess) return r;
         out[0] = seqno;
         const size_t n = std::min<size_t>({reply.size(), rq.struct_out_max, kLifecycleReplyMax});
