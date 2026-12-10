@@ -241,6 +241,11 @@ the app carries it.
 the `appearance` module of `idroid-hostd` sets iOS's Light/Dark switch to match
 (`UISUserInterfaceStyleMode`). Experimental: not yet tested on a device.
 
+**Brightness** is iOS's: the `brightness` module of `idroid-hostd` reads the brightness
+iOS keeps (`BKSDisplayBrightnessGetCurrent`) twice a second and writes it to
+`/private/var/idroid/brightness` when it changes; the app sets its window's brightness to it
+while iOS is on the screen (never below 2%). Experimental: not yet tested on a device.
+
 **The panel link** (`kernel/hostlink.h`) is how the screen leaves `ikernel`: a TCP socket
 on 127.0.0.1:27042 served by the process that owns the framebuffer (backboardd). Frames
 (when the picture changes, at most 30 a second) and the panel's power state go out;

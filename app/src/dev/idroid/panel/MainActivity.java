@@ -79,6 +79,7 @@ public final class MainActivity extends Activity {
         location = new Location(this);
         clip = new ClipLink(this);
         host = new HostBridge(this);
+        host.on(Brightness.FILE, new Brightness(this));  // iOS's brightness slider is this screen's
         android.widget.FrameLayout root = new android.widget.FrameLayout(this);
         root.setBackgroundColor(0xff000000);
         root.addView(panel);
