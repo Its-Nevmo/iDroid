@@ -429,6 +429,114 @@ func pruneLaunchdDoc(doc map[string]any) {
 const installerJobKey = "/System/Library/LaunchDaemons/dev.idroid.installd.plist"
 const dnsJobKey = "/System/Library/LaunchDaemons/dev.idroid.dns.plist"
 const mdnsJobKey = "/System/Library/LaunchDaemons/com.apple.mDNSResponder.plist"
+const locationJobKey = "/System/Library/LaunchDaemons/dev.idroid.location.plist"
+
+// locationd is in launchdDisabledLabels: nothing has a location without the location bridge
+// (guest/location), which brings it back, on demand, where the app carries the bridge.
+const locationdLabel = "com.apple.locationd"
+
+func locationJob() map[string]any {
+	return map[string]any{
+		"Label":            "dev.idroid.location",
+		"ProgramArguments": []any{"/usr/libexec/idroid-locationd"},
+		"UserName":         "root",
+		"RunAtLoad":        true,
+		"KeepAlive":        true,
+		"ProcessType":      "Background",
+	}
+}
+
+// locationdJob is the firmware's locationd job (from launchd.plist.orig, which
+// pruneLaunchdCache keeps) as other daemons have theirs: started on demand, through its
+// MachServices. "": the firmware has none.
+func locationdJob(root string) (string, map[string]any, error) {
+	raw, err := os.ReadFile(filepath.Join(root, "System/Library/xpc/launchd.plist.orig"))
+	if os.IsNotExist(err) {
+		return "", nil, nil
+	}
+	if err != nil {
+		return "", nil, fmt.Errorf("read launchd.plist.orig: %w", err)
+	}
+	var doc map[string]any
+	if _, err := plist.Unmarshal(raw, &doc); err != nil {
+		return "", nil, fmt.Errorf("unmarshal launchd.plist.orig: %w", err)
+	}
+	lds, _ := doc["LaunchDaemons"].(map[string]any)
+	for key, rawJob := range lds {
+		job, ok := rawJob.(map[string]any)
+		if !ok || job["Label"] != locationdLabel {
+			continue
+		}
+		delete(job, "RunAtLoad")
+		delete(job, "KeepAlive")
+		delete(job, "LaunchEvents")
+		return key, job, nil
+	}
+	return "", nil, nil
+}
+
+// ensureLocation adds the location bridge's job and locationd's to the job cache's
+// LaunchDaemons where the bridge is installed, and takes both out where it is not. Reports
+// whether it changed them.
+func ensureLocation(root string, lds map[string]any) (bool, error) {
+	_, err := os.Stat(filepath.Join(root, "usr/libexec/idroid-locationd"))
+	if err != nil && !os.IsNotExist(err) {
+		return false, err
+	}
+	installed := err == nil
+	key, job, err := locationdJob(root)
+	if err != nil {
+		return false, err
+	}
+	changed := false
+	if installed {
+		if want := locationJob(); !reflect.DeepEqual(lds[locationJobKey], want) {
+			lds[locationJobKey] = want
+			changed = true
+		}
+		if key != "" && !reflect.DeepEqual(lds[key], job) {
+			lds[key] = job
+			changed = true
+		}
+	} else if lds[locationJobKey] != nil {
+		delete(lds, locationJobKey)
+		if key != "" {
+			delete(lds, key)
+		}
+		changed = true
+	}
+	return changed, enableLocationd(root, installed)
+}
+
+// enableLocationd takes locationd out of launchd's disabled.plist (disableDaemons puts it
+// there), or puts it back.
+func enableLocationd(root string, enable bool) error {
+	path := filepath.Join(root, "private/var/db/com.apple.xpc.launchd/disabled.plist")
+	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read disabled.plist: %w", err)
+	}
+	disabled := map[string]any{}
+	if _, err := plist.Unmarshal(raw, &disabled); err != nil || disabled == nil {
+		return nil // disableDaemons writes it anew
+	}
+	if _, ok := disabled[locationdLabel]; ok != enable {
+		return nil
+	}
+	if enable {
+		delete(disabled, locationdLabel)
+	} else {
+		disabled[locationdLabel] = true
+	}
+	out, err := plist.MarshalIndent(disabled, plist.XMLFormat, "\t")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, out, 0o644)
+}
 
 func installerJob() map[string]any {
 	return map[string]any{
@@ -482,7 +590,11 @@ func ensureOwnJobs(root string) error {
 		services[service] = true
 		changed = true
 	}
-	if !changed {
+	located, err := ensureLocation(root, lds)
+	if err != nil {
+		return err
+	}
+	if !changed && !located {
 		return nil
 	}
 	lds[installerJobKey] = want
