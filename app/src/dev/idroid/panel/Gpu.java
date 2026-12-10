@@ -42,15 +42,19 @@ final class Gpu {
 
     private Gpu() { }
 
+    /** Whether a boot would draw with the GPU: the package carries the host, and no `no-gpu`. */
+    static boolean wanted(Context c, File home) {
+        return new File(c.getApplicationInfo().nativeLibraryDir, HOST).exists() && !new File(home, "no-gpu").exists();
+    }
+
     /**
      * Starts the host and returns ikernel's options for a boot that draws with it; none
      * where there is no host to start (a package built without it, a file `no-gpu` beside
      * the root, a GPU the library does not take): iOS then draws on the CPU.
      */
     static List<String> start(Context c, File home) {
+        if (!wanted(c, home)) return Collections.emptyList();
         String libs = c.getApplicationInfo().nativeLibraryDir;
-        File host = new File(libs, HOST);
-        if (!host.exists() || new File(home, "no-gpu").exists()) return Collections.emptyList();
         File dir = new File(home, "gpu"), log = new File(home, "gpu-host.log");
         new File(dir, "tmp").mkdirs();
         try {
