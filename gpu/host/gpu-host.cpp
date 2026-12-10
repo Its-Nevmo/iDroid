@@ -997,6 +997,17 @@ class Host {
         n == 64 ? " (no more of these this run)" : "");
   }
 
+  // A pipeline create's answer is a PIPELINE_REFLECTION, not a COMPLETE: its status (0 made,
+  // RGFX_PIPELINE_REFUSED) is a field of its own. Read as a COMPLETE, the log's "status" was a
+  // byte of the reflection's object id. The library says why it refused where REIMS_VGPU_LOG
+  // takes warn (the app sets it: Gpu.java), on the line "a pipeline create ... was refused".
+  static uint32_t reflection_status(const std::vector<uint8_t>& reply) {
+    RgfxPipelineReflection reflection = {};
+    if (reply.size() < sizeof reflection) return RGFX_PIPELINE_REFUSED;
+    memcpy(&reflection, reply.data(), sizeof reflection);
+    return reflection.status;
+  }
+
   static uint32_t status_of(const std::vector<uint8_t>& reply) {
     RgfxComplete complete = {};
     if (reply.size() < sizeof complete) return RGFX_STATUS_INVALID_ARGUMENT;
@@ -1503,8 +1514,8 @@ class Host {
           post(bytes_of(destroy));
         }
         if (reply_type == RGFX_EVT_PIPELINE_REFLECTION &&
-            (r != kIOReturnSuccess || status_of(reply) != RGFX_STATUS_OK))
-          pipeline_refused(c.name, type, struct_in, size, r == kIOReturnSuccess ? status_of(reply) : 0, r);
+            (r != kIOReturnSuccess || reflection_status(reply) != RGFX_STATUS_OK))
+          pipeline_refused(c.name, type, struct_in, size, r == kIOReturnSuccess ? reflection_status(reply) : 0, r);
         if (r != kIOReturnSuccess) return r;
         if (type == RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN && size == sizeof(RgfxHeapTextureSizeAndAlign) &&
             reply.size() >= sizeof(RgfxSizeAndAlign)) {
