@@ -85,6 +85,7 @@ public final class MainActivity extends Activity {
         host = new HostBridge(this);
         modes = new SystemModes(this, host, () -> link);
         host.on(Brightness.FILE, new Brightness(this));  // iOS's brightness slider is this screen's
+        host.on(Alarms.FILE, new Alarms(this));  // iOS's alarms ring on Android when iOS is not running
         android.widget.FrameLayout root = new android.widget.FrameLayout(this);
         root.setBackgroundColor(0xff000000);
         root.addView(panel);

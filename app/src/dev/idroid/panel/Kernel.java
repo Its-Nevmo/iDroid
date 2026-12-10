@@ -121,6 +121,14 @@ final class Kernel {
         boot(c);
     }
 
+    /** Whether iOS runs, started by this app process or an earlier one. Not on the main thread. */
+    static boolean running() {
+        synchronized (Kernel.class) {
+            if (process != null && process.isAlive()) return true;
+        }
+        return panelAnswers();
+    }
+
     /** Powers the phone off: ends every guest process. */
     static synchronized void shutdown() {
         killAll();
