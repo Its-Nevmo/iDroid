@@ -177,3 +177,66 @@ func TestLocationJob(t *testing.T) {
 		}
 	}
 }
+
+// `fwprep job` on a root an older fwprep pruned: chronod and the posters come back, without
+// a firmware install.
+func TestJobRepruneOldRoot(t *testing.T) {
+	root := t.TempDir()
+	xpc := filepath.Join(root, "System/Library/xpc")
+	db := filepath.Join(root, "private/var/db/com.apple.xpc.launchd")
+	for _, d := range []string{xpc, db} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const chronodKey = "/System/Library/LaunchDaemons/com.apple.chronod.plist"
+	const poster = "/System/Library/ExtensionKit/Extensions/CollectionsPoster.appex"
+	cache := filepath.Join(xpc, "launchd.plist")
+	if err := writePlist(cache+".orig", map[string]any{
+		"LaunchDaemons": map[string]any{chronodKey: map[string]any{
+			"Label": "com.apple.chronod", "RunAtLoad": true,
+			"MachServices": map[string]any{"com.apple.chronoservices": true}}},
+		"AppExtensions": map[string]any{poster: map[string]any{}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// As the older prune left it.
+	if err := writePlist(cache, map[string]any{"LaunchDaemons": map[string]any{}, "AppExtensions": map[string]any{}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(xpc, ".launchd.pruned"), []byte("p1-2-v3\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePlist(filepath.Join(db, "disabled.plist"), map[string]any{"com.apple.chronod": true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := jobCmd([]string{"-root", root}); err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	raw, _ := os.ReadFile(cache)
+	if _, err := plist.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	job, ok := doc["LaunchDaemons"].(map[string]any)[chronodKey].(map[string]any)
+	if !ok || job["RunAtLoad"] != nil || job["MachServices"] == nil {
+		t.Errorf("chronod job = %#v, want on demand", job)
+	}
+	if doc["LaunchDaemons"].(map[string]any)[installerJobKey] == nil {
+		t.Error("installer job missing")
+	}
+	if _, ok := doc["AppExtensions"].(map[string]any)[poster]; !ok {
+		t.Error("poster extension still pruned")
+	}
+	var disabled map[string]any
+	raw, _ = os.ReadFile(filepath.Join(db, "disabled.plist"))
+	if _, err := plist.Unmarshal(raw, &disabled); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := disabled["com.apple.chronod"]; ok {
+		t.Error("chronod still in disabled.plist")
+	}
+	if b, _ := os.ReadFile(filepath.Join(xpc, ".launchd.pruned")); string(b) != launchdPruneVersion {
+		t.Errorf("stamp = %q", b)
+	}
+}

@@ -15,7 +15,7 @@ import (
 // Bump whenever launchdDisabledLabels, launchdDisabledAppExtensions, or
 // launchdCoreKeepLabels changes so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v3\n"
+const launchdPruneVersion = "p1-2-v3-f1\n"
 
 // Daemons disabled in /private/var/db/com.apple.xpc.launchd/disabled.plist and removed
 // from /System/Library/xpc/launchd.plist. Covers hardware drivers absent on Android,
@@ -235,7 +235,6 @@ var launchdDisabledLabels = []string{
 	"com.apple.photoanalysisd",
 
 	// Widgets / Spotlight / Accessibility / Background indexers.
-	"com.apple.chronod",
 	"com.apple.searchd",
 	"com.apple.AccessibilityUIServer",
 	"com.apple.accessibility.axassetsd",
@@ -255,26 +254,21 @@ var launchdDisabledLabels = []string{
 //   com.apple.coremedia.videocodecd.decompressionsession.xpc) and launchd restarts it every
 //   10 s, so an app playing a video through AVPlayer waits on it: Sneaky Sasquatch's two intro
 //   videos kept the screen black for about 25 s.
+//   com.apple.chronod: WidgetKit's timelines. Without it no widget has an entry to draw, and
+//   the Home Screen's and Today View's widgets stay blank (the GPU is not the cause: SwiftUI's
+//   RenderBox draws them on the CPU, RB_DISABLE_GPU=1). Started on demand only (no RunAtLoad).
 var launchdReenabledLabels = []string{
 	"com.apple.videocodecd",
+	"com.apple.chronod",
 }
 
-// Non-default system wallpaper and StandBy (Ambient) Poster extensions removed from
-// launchd.plist's AppExtensions table so PosterBoard does not spawn a burst of unused
-// poster processes during boot. MercuryPosterExtension (active default wallpaper) and
-// LegacyPoster/LoadingPoster/NullPoster fallbacks are preserved.
-var launchdDisabledAppExtensions = []string{
-	"/System/Library/ExtensionKit/Extensions/AmbientPhotoFramePosterProvider.appex",
-	"/System/Library/ExtensionKit/Extensions/AvatarPosterExtension.appex",
-	"/System/Library/ExtensionKit/Extensions/ClockPosterExtension.appex",
-	"/System/Library/ExtensionKit/Extensions/CollectionsPoster.appex",
-	"/System/Library/ExtensionKit/Extensions/DynamicBackgroundPosterExtension.appex",
-	"/System/Library/ExtensionKit/Extensions/GradientBackgroundPosterExtension.appex",
-	"/System/Library/ExtensionKit/Extensions/PhotosPosterProvider.appex",
-	"/System/Library/Frameworks/ContactsUI.framework/PlugIns/MonogramPosterExtension.appex",
-	"/System/Library/PrivateFrameworks/AmbientUI.framework/PlugIns/InfographPoster.appex",
-	"/System/Library/PrivateFrameworks/ClockPoster.framework/PlugIns/ClockPosterExtension.appex",
-}
+// Poster (wallpaper) AppExtensions removed from launchd.plist's AppExtensions table. None:
+// the wallpaper PosterBoard shows is whichever poster the Data volume has chosen, which can be
+// one other than MercuryPosterExtension; with that poster's extension gone from the table the
+// Home Screen has no wallpaper (and a folder's backdrop, drawn from it, is blank). Upstream
+// pruned ten here (5156364) for a faster boot on its emulator: keeping them costs some boot
+// time where PosterBoard starts them. The auto-removable proxy apps stay aside (data.go).
+var launchdDisabledAppExtensions = []string{}
 
 // Core system daemons whose launchd.plist definitions stay completely untouched (eager
 // RunAtLoad/KeepAlive/LaunchEvents preserved). Includes hardware-adjacent daemons whose
@@ -610,6 +604,15 @@ func jobCmd(args []string) error {
 	fl.Parse(args)
 	if *root == "" || fl.NArg() != 0 {
 		usage()
+	}
+	// As `fwprep data` ends: a root prepared by an older fwprep gets this one's daemon lists
+	// (pruneLaunchdCache does nothing where its stamp is this version) without a firmware
+	// install, which the app no longer needs between builds.
+	if err := pruneLaunchdCache(*root); err != nil {
+		return err
+	}
+	if err := disableDaemons(filepath.Join(*root, "private/var/db/com.apple.xpc.launchd")); err != nil {
+		return err
 	}
 	return ensureOwnJobs(*root)
 }
