@@ -92,4 +92,4 @@ static void start(dispatch_queue_t queue) {
   });
 }
 
-IDHOST_MODULE(lowpower, start)
+IDHOST_MODULE_IN(lowpower, start, "modes")

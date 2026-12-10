@@ -50,15 +50,32 @@ final class GuestFiles {
         } catch (java.io.IOException e) {
             Log.w(TAG, "cannot write " + hapticsOff, e);
         }
+        // The words for iOS's side, where idroid-hostd leaves out the modules they name (guest/hostd).
+        File words = new File(root, "private/var/idroid/guest-off");
+        java.util.List<String> said = Kernel.lines(new File(root.getParentFile(), "guest-off"));
+        try {
+            if (said.isEmpty()) {
+                words.delete();
+            } else {
+                words.getParentFile().mkdirs();
+                try (java.io.FileOutputStream out = new java.io.FileOutputStream(words)) {
+                    out.write((String.join("\n", said) + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                }
+            }
+        } catch (IOException e) {
+            Log.w(TAG, "cannot write " + words, e);
+        }
     }
 
     /**
      * The switch for the bridges that iOS's side runs: a file `guest-off` beside the root
      * (`adb shell run-as dev.idroid.panel sh -c 'echo all > files/guest-off'`), one word a
      * line, keeps them out of the next boot without a new build. Words: location, clipboard,
-     * hostd (brightness, appearance, notifications, silent mode, Low Power Mode, Do Not Disturb),
-     * haptics (the speaker driver's haptic device and HapticLink), camera (the probe, the shim and
-     * its --camera-apps, the app's CameraLink), locale (Locales), or
+     * hostd (all of idroid-hostd: brightness, appearance, notifications, modes), one of its
+     * modules by name (brightness, appearance, notifications), modes (silent switch, Low Power
+     * Mode and Do Not Disturb, SystemModes and their modules), haptics (the speaker driver's
+     * haptic device and HapticLink), camera (the probe, the shim and its --camera-apps, the
+     * app's CameraLink), locale (Locales), or
      * all of them as "all". The installer and DNS bridges have no switch: iOS needs them.
      */
     static boolean isOff(File root, String word) {

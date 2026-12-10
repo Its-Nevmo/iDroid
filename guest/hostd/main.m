@@ -104,6 +104,19 @@ void* idhost_framework(const char* module, const char* name) {
   return h;
 }
 
+// Whether the app's switch (its files/guest-off, copied to kIDHostDir/guest-off) leaves the
+// module out: by its name, by its group's word, or "all".
+static bool switched_off(const IDHostModule* m) {
+  char words[1024];
+  if (!idhost_read("guest-off", words, sizeof words)) return false;
+  const char* group = m->group ? m->group : m->name;
+  for (char* line = strtok(words, "\r\n"); line; line = strtok(NULL, "\r\n")) {
+    while (*line == ' ' || *line == '\t') ++line;
+    if (!strcmp(line, "all") || !strcmp(line, m->name) || !strcmp(line, group)) return true;
+  }
+  return false;
+}
+
 int main(void) {
   @autoreleasepool {
     mkdir(kIDHostDir, 0755);
@@ -111,6 +124,10 @@ int main(void) {
     fprintf(stderr, "idroid-hostd: %d module(s)\n", g_count);
     for (int i = 0; i < g_count; ++i) {
       const IDHostModule* m = g_modules[i];
+      if (switched_off(m)) {
+        idhost_log(m->name, "switched off (guest-off)");
+        continue;
+      }
       dispatch_async(q, ^{
         @autoreleasepool {
           idhost_log(m->name, "starting");
