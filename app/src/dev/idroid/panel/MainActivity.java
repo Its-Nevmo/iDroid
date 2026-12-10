@@ -254,7 +254,7 @@ public final class MainActivity extends Activity {
         mic = new MicLink(this);  // records only while iOS takes input, and only if permitted
         mic.start();
         haptics = new HapticLink(this);
-        haptics.start();
+        if (!GuestFiles.isOff(new java.io.File(Kernel.home(this), "root"), "haptics")) haptics.start();
         // Opens the camera only while a guest program asks for frames; asks for the permission then.
         startCamera();
         if (Location.permitted(this)) location.start(this);

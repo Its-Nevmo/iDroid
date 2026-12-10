@@ -265,7 +265,8 @@ reduced to a strength per IO cycle and written to `/dev/idroid-haptic`; ikernel'
 (127.0.0.1:27046) hands it to the app, which runs this device's vibrator as touch feedback
 (Android's touch-vibration setting applies). Whether iOS's audio server plays haptics to such
 a device is what a device's log tells: `adb shell run-as dev.idroid.panel grep haptic
-files/ikernel.log`.
+files/ikernel.log`. "haptics" in `files/guest-off` switches it off: the driver then presents
+the speaker and the microphone only, and the app leaves the vibrator alone.
 
 **The panel link** (`kernel/hostlink.h`) is how the screen leaves `ikernel`: a TCP socket
 on 127.0.0.1:27042 served by the process that owns the framebuffer (backboardd). Frames
