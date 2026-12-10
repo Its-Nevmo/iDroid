@@ -23,6 +23,9 @@
 //   which pictures it takes: u32 'IDNP', u32 1, then zeros: none that the GPU's host shows
 //     itself (the display link, kernel/display_link.h), which the app that shows those has
 //     no use for. With u32 0, every picture again.
+//   the battery: u32 'IDBT', u32 charge (percent, 0..100), u32 flags (1 charging, 2 on
+//     external power, 4 full), u32 voltage (mV, 0: not known), i32 temperature (hundredths
+//     of a degree Celsius). Sent when it changes and as the client connects.
 // All little-endian. The process whose framebuffer or digitizer client comes first
 // (backboardd) serves the socket.
 //
@@ -50,9 +53,21 @@ struct Input {
 };
 using InputSink = void (*)(const Input&);
 
-// Starts serving (once per process). Input goes to the sink, on the link's thread.
+// The device's battery, as the client last said (kernel/iokit.cpp keeps it for iOS).
+struct Battery {
+  uint32_t percent;
+  uint32_t flags;  // kCharging | kExternal | kFull
+  uint32_t millivolts;
+  int32_t centi_celsius;
+  enum : uint32_t { kCharging = 1, kExternal = 2, kFull = 4 };
+};
+using BatterySink = void (*)(const Battery&);
+
+// Starts serving (once per process). Input goes to the sink, on the link's thread; so does
+// the battery.
 void start();
 void set_input_sink(InputSink sink);
+void set_battery_sink(BatterySink sink);
 
 // The panel is switched on or off (it starts on).
 void power(bool on);
