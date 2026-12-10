@@ -249,14 +249,15 @@ var launchdDisabledLabels = []string{
 
 // Daemons an earlier prune disabled that apps turned out to need: disableDaemons takes them
 // out of disabled.plist again on roots that have them there.
-//   com.apple.videocodecd: VideoToolbox's decompression sessions. Without it mediaplaybackd
-//   crashes at its first video (FigXPCRemoteClientCreateSecondaryConnection on the missing
-//   com.apple.coremedia.videocodecd.decompressionsession.xpc) and launchd restarts it every
-//   10 s, so an app playing a video through AVPlayer waits on it: Sneaky Sasquatch's two intro
-//   videos kept the screen black for about 25 s.
-//   com.apple.chronod: WidgetKit's timelines. Without it no widget has an entry to draw, and
-//   the Home Screen's and Today View's widgets stay blank (the GPU is not the cause: SwiftUI's
-//   RenderBox draws them on the CPU, RB_DISABLE_GPU=1). Started on demand only (no RunAtLoad).
+//
+//	com.apple.videocodecd: VideoToolbox's decompression sessions. Without it mediaplaybackd
+//	crashes at its first video (FigXPCRemoteClientCreateSecondaryConnection on the missing
+//	com.apple.coremedia.videocodecd.decompressionsession.xpc) and launchd restarts it every
+//	10 s, so an app playing a video through AVPlayer waits on it: Sneaky Sasquatch's two intro
+//	videos kept the screen black for about 25 s.
+//	com.apple.chronod: WidgetKit's timelines. Without it no widget has an entry to draw, and
+//	the Home Screen's and Today View's widgets stay blank (the GPU is not the cause: SwiftUI's
+//	RenderBox draws them on the CPU, RB_DISABLE_GPU=1). Started on demand only (no RunAtLoad).
 var launchdReenabledLabels = []string{
 	"com.apple.videocodecd",
 	"com.apple.chronod",
@@ -274,46 +275,46 @@ var launchdDisabledAppExtensions = []string{}
 // RunAtLoad/KeepAlive/LaunchEvents preserved). Includes hardware-adjacent daemons whose
 // clients spin-loop or stall backboardd if disabled or deferred.
 var launchdCoreKeepLabels = map[string]bool{
-	"com.apple.SpringBoard":                      true,
-	"com.apple.backboardd":                       true,
-	"com.apple.runningboardd":                    true,
-	"com.apple.logd":                             true,
-	"com.apple.UserEventAgent-System":            true,
-	"com.apple.containermanagerd":                true,
-	"com.apple.configd":                          true,
-	"com.apple.distnoted.xpc.daemon":             true,
-	"com.apple.fseventsd":                        true,
-	"com.apple.mobile.keybagd":                   true,
-	"com.apple.mobile.usermanagerd":              true,
-	"com.apple.MobileFileIntegrity":              true,
-	"com.apple.powerd":                           true,
-	"com.apple.powerexceptionsd":                 true,
-	"com.apple.timed":                            true,
-	"com.apple.syslogd":                          true,
-	"com.apple.securityd":                        true,
-	"com.apple.tccd":                             true,
-	"com.apple.trustd":                           true,
-	"com.apple.notifyd":                          true,
-	"com.apple.cfprefsd.xpc.daemon.system":       true,
-	"com.apple.lsd":                              true,
-	"com.apple.mDNSResponder.reloaded":           true,
-	"com.apple.audiomxd":                         true,
-	"com.apple.iconservices.iconservicesagent":   true,
-	"com.apple.pluginkit.pkd":                    true,
-	"com.apple.fonts.fontservicesd":              true,
-	"com.apple.filesystems.apfs_iosd":            true,
-	"com.apple.ClarityBoard":                     true,
-	"com.apple.checkerboard":                     true,
-	"com.apple.devicerecoveryassistant":          true,
-	"com.apple.dhcp6d":                           true,
-	"com.apple.sntpd":                            true,
-	"com.apple.bluetoothd":                       true,
-	"com.apple.wifid":                            true,
-	"com.apple.WirelessRadioManager":             true,
-	"com.apple.PerfPowerServices":                true,
-	"com.apple.seld":                             true,
-	"com.apple.aonsensed":                        true,
-	"dev.idroid.installd":                        true,
+	"com.apple.SpringBoard":                    true,
+	"com.apple.backboardd":                     true,
+	"com.apple.runningboardd":                  true,
+	"com.apple.logd":                           true,
+	"com.apple.UserEventAgent-System":          true,
+	"com.apple.containermanagerd":              true,
+	"com.apple.configd":                        true,
+	"com.apple.distnoted.xpc.daemon":           true,
+	"com.apple.fseventsd":                      true,
+	"com.apple.mobile.keybagd":                 true,
+	"com.apple.mobile.usermanagerd":            true,
+	"com.apple.MobileFileIntegrity":            true,
+	"com.apple.powerd":                         true,
+	"com.apple.powerexceptionsd":               true,
+	"com.apple.timed":                          true,
+	"com.apple.syslogd":                        true,
+	"com.apple.securityd":                      true,
+	"com.apple.tccd":                           true,
+	"com.apple.trustd":                         true,
+	"com.apple.notifyd":                        true,
+	"com.apple.cfprefsd.xpc.daemon.system":     true,
+	"com.apple.lsd":                            true,
+	"com.apple.mDNSResponder.reloaded":         true,
+	"com.apple.audiomxd":                       true,
+	"com.apple.iconservices.iconservicesagent": true,
+	"com.apple.pluginkit.pkd":                  true,
+	"com.apple.fonts.fontservicesd":            true,
+	"com.apple.filesystems.apfs_iosd":          true,
+	"com.apple.ClarityBoard":                   true,
+	"com.apple.checkerboard":                   true,
+	"com.apple.devicerecoveryassistant":        true,
+	"com.apple.dhcp6d":                         true,
+	"com.apple.sntpd":                          true,
+	"com.apple.bluetoothd":                     true,
+	"com.apple.wifid":                          true,
+	"com.apple.WirelessRadioManager":           true,
+	"com.apple.PerfPowerServices":              true,
+	"com.apple.seld":                           true,
+	"com.apple.aonsensed":                      true,
+	"dev.idroid.installd":                      true,
 }
 
 // pruneLaunchdCache rewrites /System/Library/xpc/launchd.plist (the firmware's sole job
@@ -449,6 +450,20 @@ func ensureCameraProbe(root string, lds map[string]any) (bool, error) {
 	return false, nil
 }
 
+const clipboardJobKey = "/System/Library/LaunchDaemons/dev.idroid.clipboard.plist"
+
+// clipboardJob runs the clipboard bridge (guest/clipboard) as the user whose pasteboard it is.
+func clipboardJob() map[string]any {
+	return map[string]any{
+		"Label":            "dev.idroid.clipboard",
+		"ProgramArguments": []any{"/usr/libexec/idroid-pasteboardd"},
+		"UserName":         "mobile",
+		"RunAtLoad":        true,
+		"KeepAlive":        true,
+		"ProcessType":      "Background",
+	}
+}
+
 // locationd is in launchdDisabledLabels: nothing has a location without the location bridge
 // (guest/location), which brings it back, on demand, where the app carries the bridge.
 const locationdLabel = "com.apple.locationd"
@@ -556,7 +571,6 @@ func enableLocationd(root string, enable bool) error {
 	return os.WriteFile(path, out, 0o644)
 }
 
-
 func installerJob() map[string]any {
 	return map[string]any{
 		"Label":            "dev.idroid.installd",
@@ -615,6 +629,20 @@ func ensureOwnJobs(root string) error {
 	}
 	probed, err := ensureCameraProbe(root, lds)
 	if err != nil {
+		return err
+	}
+	_, err = os.Stat(filepath.Join(root, "usr/libexec/idroid-pasteboardd"))
+	if err == nil {
+		if want := clipboardJob(); !reflect.DeepEqual(lds[clipboardJobKey], want) {
+			lds[clipboardJobKey] = want
+			changed = true
+		}
+	} else if os.IsNotExist(err) {
+		if lds[clipboardJobKey] != nil {
+			delete(lds, clipboardJobKey)
+			changed = true
+		}
+	} else {
 		return err
 	}
 	if !changed && !located && !probed {
