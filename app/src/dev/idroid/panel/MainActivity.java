@@ -287,12 +287,19 @@ public final class MainActivity extends Activity {
             askedNotifications = true;
             ask.add(android.Manifest.permission.POST_NOTIFICATIONS);
         }
+        boolean contactsOn = !GuestFiles.isOff(guestRoot, "contacts") && !GuestFiles.isOff(guestRoot, "hostd");
+        if (contactsOn && ContactsSync.permitted(this)) ContactsSync.start(this);  // Android's contacts in iOS's
+        else if (contactsOn && !askedContacts) {
+            askedContacts = true;
+            ask.add(android.Manifest.permission.READ_CONTACTS);
+        }
         if (!ask.isEmpty()) requestPermissions(ask.toArray(new String[0]), LOCATION_REQUEST);
     }
 
     private boolean askedMic;
     private Motion motion;
     private boolean askedNotifications;
+    private boolean askedContacts;
 
     private static final int LOCATION_REQUEST = 1;
     private static final int CAMERA_REQUEST = 2;
@@ -311,6 +318,9 @@ public final class MainActivity extends Activity {
     public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
         if (request == LOCATION_REQUEST && Location.permitted(this)) location.start(this);
+        java.io.File guestRoot = new java.io.File(Kernel.home(this), "root");
+        if (request == LOCATION_REQUEST && ContactsSync.permitted(this) && !GuestFiles.isOff(guestRoot, "contacts") &&
+                !GuestFiles.isOff(guestRoot, "hostd")) ContactsSync.start(this);
         if (request == CAMERA_REQUEST && CameraLink.permitted(this) && camera != null) {
             camera.stop();  // a new connection hears the guest's ask again, now with the permission
             startCamera();
