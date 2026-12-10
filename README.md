@@ -152,6 +152,16 @@ installed in iOS and shows on the last Home Screen page. `Installer.java` unpack
 Only apps whose code is not encrypted run: an App Store download is encrypted, a build of
 one's own is not.
 
+iOS's files show in Android's Files app and in every app's file picker, under iDroid
+(`IosFiles.java`, a documents provider, as Twoyi shows its guest's storage): "On My iPhone",
+the storage of iOS's Files app, once that app has been opened, and "iOS user folder",
+`/private/var/mobile`. Files copied there from Android show in iOS's Files app under On My
+iPhone (pull down to refresh), and iOS's files can be opened, shared or saved from Android.
+
+Text copied in Android can be pasted in iOS and the other way round: `ClipLink.java` and
+the clipboard bridge in iOS (`guest/clipboard`, the launchd job `dev.idroid.clipboard`) pass
+it through two files in `/private/var/idroid/clipboard`.
+
 iOS's log: `adb shell run-as dev.idroid.panel cat files/ikernel.log`.
 
 ## Development
@@ -212,6 +222,12 @@ in the root. The `idroid-locationd` daemon (`guest/location`) hands each new fix
 locationd as a simulated location (`CLSimulationManager`, the interface of Xcode's Simulate
 Location), and turns Location Services on. locationd, otherwise disabled, is brought back,
 on demand, only where the app carries that daemon. Experimental: not yet tested on a device.
+
+**The camera** is experimental: this device's camera reaches iOS's side as NV12 frames on
+`/dev/idroid-camera` (ikernel's camera link, the app's `CameraLink`), opened only while a
+guest program asks. Nothing of iOS's own camera stack reads them yet; a probe proves the
+path on a device. [docs/camera.md](docs/camera.md) says how, and why the Camera app is
+further off.
 
 **The panel link** (`kernel/hostlink.h`) is how the screen leaves `ikernel`: a TCP socket
 on 127.0.0.1:27042 served by the process that owns the framebuffer (backboardd). Frames

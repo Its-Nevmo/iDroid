@@ -112,4 +112,9 @@
     <string name="ipa_no_ios">请先在 iDroid 中完成 iOS 的设置。</string>
     <string name="ipa_no_space">存储空间不足：需要 %1$s，可用 %2$s。</string>
     <string name="ipa_read_failed">无法读取 %1$s。</string>
+    <!-- iOS's files in Android's Files app (IosFiles). -->
+    <string name="files_root_files">我的 iPhone</string>
+    <string name="files_root_files_summary">iOS“文件”应用的存储</string>
+    <string name="files_root_mobile">iOS 用户文件夹</string>
+    <string name="files_root_mobile_summary">iOS 的全部用户数据：请谨慎修改</string>
 </resources>

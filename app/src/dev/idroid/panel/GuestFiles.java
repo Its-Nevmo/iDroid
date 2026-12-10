@@ -21,7 +21,8 @@ import java.util.zip.ZipFile;
  * This project's own files for iOS's side that the package carries as assets and puts into
  * the root at every boot, so that they are always of the package's build: the speaker's
  * driver (guest/audio, scripts/build-audio.sh), which scripts/install-audio.sh puts there
- * from a computer, and the installer, DNS and location daemons with their launchd jobs.
+ * from a computer, and the installer, DNS, location and clipboard daemons and the camera probe
+ * with their launchd jobs.
  */
 final class GuestFiles {
     private static final String TAG = "iDroid";
@@ -51,7 +52,9 @@ final class GuestFiles {
                     new String(readAll(stamp), java.nio.charset.StandardCharsets.ISO_8859_1).equals(LAUNCHD_PRUNE);
             if (current && jobs.contains("dev.idroid.installd") &&
                     jobs.contains("dev.idroid.dns") == new File(root, "usr/libexec/idroid-dns").exists() &&
-                    jobs.contains("dev.idroid.location") == new File(root, "usr/libexec/idroid-locationd").exists()) return;
+                    jobs.contains("dev.idroid.location") == new File(root, "usr/libexec/idroid-locationd").exists() &&
+                    jobs.contains("dev.idroid.clipboard") == new File(root, "usr/libexec/idroid-pasteboardd").exists() &&
+                    jobs.contains("dev.idroid.camprobe") == new File(root, "usr/libexec/idroid-camprobe").exists()) return;
             File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
             if (!fwprep.exists()) {
                 Log.w(TAG, "no fwprep in this build: cannot register guest daemons");

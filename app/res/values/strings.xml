@@ -114,4 +114,9 @@
     <string name="ipa_no_ios">Set up iOS in iDroid first.</string>
     <string name="ipa_no_space">Not enough storage: %1$s needed, %2$s free.</string>
     <string name="ipa_read_failed">Could not read %1$s.</string>
+    <!-- iOS's files in Android's Files app (IosFiles). -->
+    <string name="files_root_files">On My iPhone</string>
+    <string name="files_root_files_summary">iOS Files app storage</string>
+    <string name="files_root_mobile">iOS user folder</string>
+    <string name="files_root_mobile_summary">All of iOS\'s user data: change with care</string>
 </resources>

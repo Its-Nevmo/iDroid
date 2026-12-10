@@ -19,6 +19,10 @@
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <!-- iOS's microphone is this device's (MicLink), while iOS is on the screen and takes input. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- iOS's camera is this device's (CameraLink, experimental), only while a guest program asks
+         for frames: the permission is asked for then, not at start. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
 
     <application
         android:label="iDroid"
@@ -81,5 +85,16 @@
                 <data android:mimeType="application/vnd.iphone" />
             </intent-filter>
         </activity>
+        <!-- iOS's files in Android's Files app and file pickers (IosFiles). -->
+        <provider
+            android:name=".IosFiles"
+            android:authorities="dev.idroid.panel.files"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
     </application>
 </manifest>
