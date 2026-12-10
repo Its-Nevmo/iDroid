@@ -33,8 +33,10 @@ public final class MainActivity extends Activity {
         }
         BatteryLink.start(this);  // the phone's battery, for the iOS running here
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        // The whole screen, under the system bars (hidden, onWindowFocusChanged) and around
-        // a camera cutout, as the phone's own panel goes around its.
+        // The whole screen above Android's navigation bar, which stays shown (a swipe from
+        // the bottom edge belongs to iOS's home indicator, not to a hidden bar), under the
+        // status bar (hidden, onWindowFocusChanged) and around a camera cutout, as the
+        // phone's own panel goes around its.
         WindowManager.LayoutParams attrs = getWindow().getAttributes();
         attrs.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
         getWindow().setAttributes(attrs);
@@ -44,7 +46,17 @@ public final class MainActivity extends Activity {
         link = new PanelLink(panel);
         panel.setLink(link);
         homeReady = new HomeReady(this, panel);
-        setContentView(panel);
+        android.widget.FrameLayout root = new android.widget.FrameLayout(this);
+        root.setBackgroundColor(0xff000000);
+        root.addView(panel);
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            root.setOnApplyWindowInsetsListener((v, insets) -> {
+                android.graphics.Insets nav = insets.getInsets(WindowInsets.Type.navigationBars());
+                v.setPadding(nav.left, 0, nav.right, nav.bottom);
+                return insets;
+            });
+        }
+        setContentView(root);
         if (android.os.Build.VERSION.SDK_INT >= 34) followBackGestures();
         else if (android.os.Build.VERSION.SDK_INT >= 33) takeBack();
         if (savedInstanceState == null) Installer.handle(this, getIntent());  // IPA files (InstallActivity)
@@ -134,7 +146,8 @@ public final class MainActivity extends Activity {
         if (!hasFocus) return;
         WindowInsetsController c = getWindow().getInsetsController();
         if (c != null) {
-            c.hide(WindowInsets.Type.systemBars());
+            c.hide(WindowInsets.Type.statusBars());
+            c.show(WindowInsets.Type.navigationBars());
             c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
         }
     }
