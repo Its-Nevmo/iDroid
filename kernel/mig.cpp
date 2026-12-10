@@ -260,6 +260,10 @@ bool parse(Request& rq) {
         p += 12;
       } else {
         if (end - p < 16) return false;
+        if (type == 1 /*OOL memory*/ && !rq.ool_addr) {
+          memcpy(&rq.ool_addr, p, 8);
+          memcpy(&rq.ool_size, p + 12, 4);
+        }
         p += 16;  // OOL, OOL ports, guarded port
       }
     }

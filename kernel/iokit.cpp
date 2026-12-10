@@ -39,6 +39,7 @@
 namespace idroid::iokit {
 
 bool g_motion_enabled = true;    // --no-motion: none of the three services
+bool g_backlight_enabled = true;  // --no-backlight: the display is not the backlight's service
 bool g_rotation_enabled = true;  // --no-rotation: no device-orientation service (the screen stays portrait)
 bool g_keyboard_enabled = false; // --keyboard: a hardware keyboard service (the host has one attached)
 
@@ -808,6 +809,120 @@ void add_keyboard() {
   g_nodes.push_back(std::move(n));
 }
 
+// ---- the display's backlight ----------------------------------------------------------
+// CoreBrightness finds the panel's backlight as the service whose "backlight-control" is
+// true (IOServiceFirstMatch on IOPropertyMatch), reads its IODisplayParameters and sets them
+// as the brightness slider moves. With none, the slider snapped back to where it was. The
+// framebuffer shim is that service here: it takes what a client sets and gives it back to
+// every process (the shared slot "backlight"), so iOS's brightness stays where it was put.
+// Nothing reaches the host's panel from here: hostd's brightness module reads iOS's level and
+// the app sets its window's brightness to it.
+bool parse_matching(const std::string& s, Value* m);
+std::string describe(const Value& m);
+
+int g_backlight = -1;  // the framebuffer shim's node
+constexpr uint32_t kBacklightMax = 65536;
+
+struct BacklightShared {
+  std::atomic<uint32_t> version;  // a sequence lock: odd while the writer is in the middle
+  uint32_t size;                   // bytes of `props`: the set properties, serialized
+  uint8_t props[4088];
+};
+
+BacklightShared* backlight_shared() {
+  static BacklightShared* b = static_cast<BacklightShared*>(proc::shared_slot("backlight", sizeof(BacklightShared)));
+  return b;
+}
+
+Value backlight_number(uint64_t v) {
+  Value n;
+  n.t = Value::kNumber;
+  n.num = v;
+  n.bits = 32;
+  return n;
+}
+
+void add_backlight() {
+  if (!g_backlight_enabled) return;
+  for (size_t i = 0; i < g_nodes.size() && g_backlight < 0; ++i)
+    if (g_nodes[i].cls == "IOMobileFramebufferShim") g_backlight = static_cast<int>(i);
+  if (g_backlight < 0) return;
+  Value yes;
+  yes.t = Value::kBool;
+  yes.b = true;
+  Value brightness;
+  brightness.t = Value::kDict;
+  brightness.dict = {{"min", backlight_number(0)}, {"max", backlight_number(kBacklightMax)},
+                     {"value", backlight_number(kBacklightMax / 2)}};
+  Value params;
+  params.t = Value::kDict;
+  params.dict = {{"brightness", brightness}};
+  auto& d = g_nodes[g_backlight].props.dict;
+  d.push_back({"backlight-control", yes});
+  d.push_back({"IODisplayParameters", params});
+}
+
+// Top-level keys of `from` into `into`, replacing those it has.
+void merge_props(Value& into, const Value& from) {
+  if (into.t != Value::kDict || from.t != Value::kDict) return;
+  for (const auto& kv : from.dict) {
+    bool done = false;
+    for (auto& have : into.dict)
+      if (have.first == kv.first) {
+        if (have.second.t == Value::kDict && kv.second.t == Value::kDict) merge_props(have.second, kv.second);
+        else have.second = kv.second;
+        done = true;
+        break;
+      }
+    if (!done) into.dict.push_back(kv);
+  }
+}
+
+// What clients have set, over the registry's own properties.
+void read_backlight(Value& props) {
+  BacklightShared* b = backlight_shared();
+  if (!b) return;
+  std::vector<uint8_t> bytes;
+  for (int tries = 0; tries < 1000; ++tries) {
+    const uint32_t v = b->version.load(std::memory_order_acquire);
+    if (v & 1) continue;
+    const uint32_t n = b->size <= sizeof b->props ? b->size : 0;
+    bytes.assign(b->props, b->props + n);
+    std::atomic_thread_fence(std::memory_order_acquire);
+    if (b->version.load(std::memory_order_relaxed) == v) break;
+    bytes.clear();
+  }
+  if (bytes.empty()) return;
+  Value set;
+  if (!BinParser(bytes.data(), bytes.size()).parse(&set)) return;
+  merge_props(props, set);
+}
+
+// A client sets properties of the backlight: `bytes` as it sent them (XML or binary).
+void set_backlight(const std::string& bytes) {
+  Value in;
+  if (!parse_matching(bytes, &in) || in.t != Value::kDict) {
+    ILOG(kLoad, "backlight: properties set that do not parse (%zu bytes)", bytes.size());
+    return;
+  }
+  if (log_on(Log::kLoad)) ILOG(kLoad, "backlight: a client sets %s", describe(in).c_str());
+  BacklightShared* b = backlight_shared();
+  if (!b) return;
+  Value all;
+  all.t = Value::kDict;
+  read_backlight(all);
+  merge_props(all, in);
+  std::vector<uint8_t> out = serialize(all);
+  if (out.size() > sizeof b->props) {
+    ILOG(kLoad, "backlight: %zu bytes of properties: not kept", out.size());
+    return;
+  }
+  b->version.fetch_add(1, std::memory_order_acq_rel);
+  memcpy(b->props, out.data(), out.size());
+  b->size = static_cast<uint32_t>(out.size());
+  b->version.fetch_add(1, std::memory_order_acq_rel);
+}
+
 void load() {
   if (g_loaded) return;
   g_loaded = true;
@@ -835,6 +950,7 @@ void load() {
     if (conforms(g_nodes[i], "IOPMPowerSource")) g_battery = static_cast<int>(i);
   add_network_stack();
   add_motion();
+  add_backlight();
   hostlink::set_motion_sink(motion_from_host);
   add_keyboard();
   ILOG(kLoad, "IOKit registry: %zu nodes", g_nodes.size());
@@ -896,9 +1012,10 @@ void read_battery(Value& props) {
 
 const Value& node_properties(int node, Value& snapshot) {
   const Value& props = g_nodes[node].props;
-  if (node != g_battery) return props;
+  if (node != g_battery && node != g_backlight) return props;
   snapshot = props;
-  read_battery(snapshot);
+  if (node == g_battery) read_battery(snapshot);
+  else read_backlight(snapshot);
   return snapshot;
 }
 
@@ -2177,6 +2294,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
       if (!need_node()) return true;
       Value all = g_nodes[node].props;
       if (node == g_battery) read_battery(all);
+      if (node == g_backlight) read_backlight(all);
       if (all.t != Value::kDict) all.t = Value::kDict;
       std::vector<uint8_t> bytes;
       if (rq.id == 2811) {
@@ -2249,6 +2367,10 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         const int target = kind == Kobj::kIoConnect && rq.kobj_data < g_conns.size() ? g_conns[rq.kobj_data].node : node;
         if (target >= 0 && static_cast<size_t>(target) < g_nodes.size() && is_motion_node(target))
           ILOG(kLoad, "motion: %s: a client sets its properties", g_nodes[target].name.c_str());
+        // The backlight's: kept, and read back by every process (brightness slider).
+        if (target >= 0 && target == g_backlight && rq.ool_addr && rq.ool_size && rq.ool_size <= 65536 &&
+            vm::range_in_guest(rq.ool_addr, rq.ool_size))
+          set_backlight(std::string(reinterpret_cast<const char*>(rq.ool_addr), rq.ool_size));
         out.u32(0);  // result
       }
       return true;

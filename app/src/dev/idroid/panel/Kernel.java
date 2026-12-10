@@ -79,6 +79,8 @@ final class Kernel {
         File root = new File(home, "root");
         // iOS's background work at Android's background niceness (threads.h), off by word "qos".
         if (GuestFiles.isOff(root, "qos")) cmd.add("--no-qos-nice");
+        // The display as iOS's backlight (the brightness slider keeps its place), off by word.
+        if (GuestFiles.isOff(root, "backlight")) cmd.add("--no-backlight");
         if (GuestFiles.isOff(root, "motion")) cmd.add("--no-motion");
         else if (GuestFiles.isOff(root, "rotation")) cmd.add("--no-rotation");
         if (HardwareKeyboard.wanted(c, root)) cmd.add("--keyboard");  // an attached keyboard, as iOS's
