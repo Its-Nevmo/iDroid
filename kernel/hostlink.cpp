@@ -490,6 +490,178 @@ void* mic_main(void* arg) {
   return nullptr;
 }
 
+// ---- the camera ----
+
+constexpr uint32_t kCameraControl = 0x43434449;  // 'IDCC'
+constexpr uint32_t kCameraFrame = 0x46434449;    // 'IDCF'
+constexpr size_t kCameraHeader = 24;
+
+// What the guest has asked of the camera: the record it writes to the device.
+struct CameraAsk {
+  bool on = false;
+  uint32_t facing = 0, width = 640, height = 480, fps = 30;
+};
+
+// The socket's client (this device's camera) to `in`, frame by frame, while the guest has
+// asked for frames; the guest's asks to the client. Ends when the guest has closed the device.
+void* camera_main(void* arg) {
+  const int in = static_cast<int>(reinterpret_cast<intptr_t>(arg));
+  int ls = -1;
+  if (g_port > 0) {
+    ls = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    int one = 1;
+    setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    sockaddr_in sa{};
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons(static_cast<uint16_t>(g_port + 3));
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (ls < 0 || bind(ls, reinterpret_cast<sockaddr*>(&sa), sizeof sa) != 0 || listen(ls, 1) != 0) {
+      logf("ikernel: camera link: cannot listen on 127.0.0.1:%d: errno %d", g_port + 3, errno);
+      if (ls >= 0) close(ls);
+      ls = -1;
+    } else {
+      logf("ikernel: camera link on 127.0.0.1:%d", g_port + 3);
+    }
+  }
+  CameraAsk ask;
+  int client = -1;
+  std::vector<uint8_t> out;    // control messages the client's socket has not taken yet
+  std::vector<uint8_t> part;   // the client's frame so far, its header first
+  std::vector<uint8_t> buf(1 << 16);
+  uint64_t frames = 0, lost = 0;
+  auto tell = [&] {
+    if (client < 0) return;
+    const uint32_t m[6] = {kCameraControl, ask.on ? 1u : 0u, ask.facing, ask.width, ask.height, ask.fps};
+    const uint8_t* b = reinterpret_cast<const uint8_t*>(m);
+    out.insert(out.end(), b, b + sizeof m);
+  };
+  auto drop_client = [&] {
+    if (client >= 0) close(client);
+    client = -1;
+    out.clear();
+    part.clear();
+  };
+  // A whole frame in `part` to the guest: its header, then its pixels in chunks. Records the
+  // guest has no room for end the frame there.
+  auto deliver = [&](size_t bytes) {
+    if (send(in, part.data(), kCameraHeader, MSG_NOSIGNAL | MSG_DONTWAIT) < 0) {
+      ++lost;
+      return;
+    }
+    for (size_t off = 0; off < bytes; off += kCameraChunk) {
+      size_t n = bytes - off < kCameraChunk ? bytes - off : kCameraChunk;
+      if (send(in, part.data() + kCameraHeader + off, n, MSG_NOSIGNAL | MSG_DONTWAIT) < 0) {
+        if ((lost++ & 63) == 0)
+          logf("ikernel: camera: the guest does not keep up (%llu frames cut short)",
+               static_cast<unsigned long long>(lost));
+        return;
+      }
+    }
+    if ((frames++ % 150) == 0) {  // about every five seconds: that frames flow, and what they show
+      uint32_t w, h;
+      memcpy(&w, part.data() + 4, 4);
+      memcpy(&h, part.data() + 8, 4);
+      uint64_t sum = 0;
+      const uint8_t* y = part.data() + kCameraHeader;
+      for (size_t i = 0; i < static_cast<size_t>(w) * h; i += 64) sum += y[i];
+      size_t samples = (static_cast<size_t>(w) * h + 63) / 64;
+      logf("ikernel: camera: frame %llu, %ux%u, mean luma %llu", static_cast<unsigned long long>(frames), w, h,
+           static_cast<unsigned long long>(samples ? sum / samples : 0));
+    }
+  };
+  while (true) {
+    while (client >= 0 && !out.empty()) {
+      ssize_t w = send(client, out.data(), out.size(), MSG_NOSIGNAL | MSG_DONTWAIT);
+      if (w > 0) {
+        out.erase(out.begin(), out.begin() + w);
+      } else if (w < 0 && errno == EINTR) {
+        continue;
+      } else {
+        if (!(w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))) drop_client();
+        break;
+      }
+    }
+    pollfd fds[3] = {{in, POLLIN, 0},
+                     {ls, POLLIN, 0},
+                     {client, static_cast<short>(POLLIN | (out.empty() ? 0 : POLLOUT)), 0}};
+    if (poll(fds, 3, -1) < 0) {
+      if (errno == EINTR) continue;
+      break;
+    }
+    if (fds[1].revents & POLLIN) {
+      int fd = accept4(ls, nullptr, nullptr, SOCK_CLOEXEC);
+      if (fd >= 0) {  // the newcomer is the client
+        drop_client();
+        int one = 1;
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+        client = fd;
+        tell();
+        continue;  // its fds[2] is not this client's
+      }
+    }
+    if (fds[2].revents & (POLLIN | POLLHUP | POLLERR)) {
+      ssize_t r = recv(client, buf.data(), buf.size(), MSG_DONTWAIT);
+      if (r == 0 || (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
+        drop_client();
+      } else if (r > 0) {
+        part.insert(part.end(), buf.data(), buf.data() + r);
+        while (part.size() >= kCameraHeader) {
+          uint32_t h[4];
+          memcpy(h, part.data(), sizeof h);
+          if (h[0] != kCameraFrame || h[3] != kCameraNV12 || h[1] == 0 || h[2] == 0 || h[1] > kCameraMaxSide ||
+              h[2] > kCameraMaxSide || (h[1] | h[2]) & 1) {
+            logf("ikernel: camera: bad frame header from the client (%08x %u %u %u)", h[0], h[1], h[2], h[3]);
+            drop_client();
+            break;
+          }
+          size_t bytes = static_cast<size_t>(h[1]) * h[2] * 3 / 2;
+          if (part.size() < kCameraHeader + bytes) break;
+          if (ask.on) deliver(bytes);
+          part.erase(part.begin(), part.begin() + kCameraHeader + bytes);
+        }
+      }
+    }
+    if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
+      uint8_t rec[16];
+      ssize_t r = recv(in, rec, sizeof rec, MSG_DONTWAIT);
+      if (r == 0) break;  // closed by the guest
+      if (r < 0) {
+        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) continue;
+        break;
+      }
+      if (r < 8) continue;
+      CameraAsk now;
+      now.on = rec[0] != 0;
+      now.facing = rec[1] ? 1 : 0;
+      uint16_t w, h, fps;
+      memcpy(&w, rec + 2, 2);
+      memcpy(&h, rec + 4, 2);
+      memcpy(&fps, rec + 6, 2);
+      if (w && h && w <= kCameraMaxSide && h <= kCameraMaxSide && !((w | h) & 1)) {
+        now.width = w;
+        now.height = h;
+      }
+      if (fps >= 1 && fps <= 60) now.fps = fps;
+      if (now.on != ask.on || now.facing != ask.facing || now.width != ask.width || now.height != ask.height ||
+          now.fps != ask.fps) {
+        ask = now;
+        logf("ikernel: camera: %s, %s, %ux%u at %u fps%s", ask.on ? "on" : "off", ask.facing ? "front" : "back",
+             ask.width, ask.height, ask.fps, client < 0 && ask.on ? " (no client yet)" : "");
+        tell();
+      }
+    }
+  }
+  if (ask.on && client >= 0) {  // the guest went without saying off: the client stops too
+    ask.on = false;
+    tell();
+    send(client, out.data(), out.size(), MSG_NOSIGNAL | MSG_DONTWAIT);
+  }
+  drop_client();
+  if (ls >= 0) close(ls);
+  close(in);
+  return nullptr;
+}
+
 }  // namespace
 
 int audio_open(bool cloexec) {
@@ -528,6 +700,31 @@ int mic_open(bool cloexec) {
   pthread_attr_init(&attr);
   pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
   int e = create_host_thread(&t, &attr, mic_main, reinterpret_cast<void*>(static_cast<intptr_t>(pair[0])));
+  pthread_attr_destroy(&attr);
+  if (e != 0) {
+    close(pair[0]);
+    close(pair[1]);
+    errno = e;
+    return -1;
+  }
+  return pair[1];
+}
+
+int camera_open(bool cloexec) {
+  int pair[2];
+  if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair) != 0) return -1;
+  fcntl(pair[0], F_SETFL, fcntl(pair[0], F_GETFL) | O_NONBLOCK);
+  fcntl(pair[1], F_SETFL, fcntl(pair[1], F_GETFL) | O_NONBLOCK);
+  // Room for about two 640x480 frames on the guest's side: more is late, not kept.
+  int room = static_cast<int>(2 * (640 * 480 * 3 / 2 + 64 * 256));
+  setsockopt(pair[1], SOL_SOCKET, SO_RCVBUF, &room, sizeof room);
+  setsockopt(pair[0], SOL_SOCKET, SO_SNDBUF, &room, sizeof room);
+  if (!cloexec) fcntl(pair[1], F_SETFD, 0);
+  pthread_t t;
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+  int e = create_host_thread(&t, &attr, camera_main, reinterpret_cast<void*>(static_cast<intptr_t>(pair[0])));
   pthread_attr_destroy(&attr);
   if (e != 0) {
     close(pair[0]);

@@ -223,6 +223,12 @@ locationd as a simulated location (`CLSimulationManager`, the interface of Xcode
 Location), and turns Location Services on. locationd, otherwise disabled, is brought back,
 on demand, only where the app carries that daemon. Experimental: not yet tested on a device.
 
+**The camera** is experimental: this device's camera reaches iOS's side as NV12 frames on
+`/dev/idroid-camera` (ikernel's camera link, the app's `CameraLink`), opened only while a
+guest program asks. Nothing of iOS's own camera stack reads them yet; a probe proves the
+path on a device. [docs/camera.md](docs/camera.md) says how, and why the Camera app is
+further off.
+
 **The panel link** (`kernel/hostlink.h`) is how the screen leaves `ikernel`: a TCP socket
 on 127.0.0.1:27042 served by the process that owns the framebuffer (backboardd). Frames
 (when the picture changes, at most 30 a second) and the panel's power state go out;
