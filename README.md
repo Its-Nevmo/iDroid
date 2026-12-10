@@ -272,6 +272,11 @@ and the app's `NowPlaying` keeps a media session. While iOS plays, its sound goe
 app leaves the screen, until it stops. "nowplaying" in `files/guest-off` switches it off.
 Experimental: not yet tested on a device.
 
+**Links** open in iOS: iDroid is one of the browsers Android offers for a web link, and
+"Open in iOS" in the share sheet takes the first link of shared text; the `openurl` module of
+`idroid-hostd` opens it (Safari) and iOS comes to the screen. "openurl" in `files/guest-off`
+switches it off. Experimental: not yet tested on a device.
+
 **Haptics** are experimental: the speaker's driver also gives the audio server a haptic
 actuator, an output device named "Haptics" that is never a default. What is played to it is
 reduced to a strength per IO cycle and written to `/dev/idroid-haptic`; ikernel's haptic link

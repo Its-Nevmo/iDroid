@@ -136,4 +136,6 @@
     <plurals name="photos_added">
         <item quantity="other">已添加 %1$d / %2$d：iOS 运行时几秒内会出现在照片中。</item>
     </plurals>
+    <string name="openurl_target">在 iOS 中打开</string>
+    <string name="openurl_unavailable">无法在 iOS 中打开：请先设置 iOS，或 "openurl" 已关闭。</string>
 </resources>
