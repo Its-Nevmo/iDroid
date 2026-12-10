@@ -255,6 +255,7 @@ public final class MainActivity extends Activity {
                 panel.setStatus(app.getString(R.string.status_failed), app.getString(R.string.status_failed_detail));
             else if (first)
                 panel.setStatus(app.getString(R.string.status_first_boot), app.getString(R.string.status_first_boot_detail));
+            GpuWatch.start(app, panel);  // hardware rendering, watched: a refused pipeline boots on the CPU
         }, "boot").start();
         link.start();
         // A sticky broadcast: the current state comes at once, then every change.
@@ -279,7 +280,9 @@ public final class MainActivity extends Activity {
         if (modesOn) modes.start();
         followNightMode();
         Notifications.start(this, true);  // iOS's notifications go to the shade while it is not shown
-        if (!GuestFiles.isOff(guestRoot, "photos")) PhotosOut.start(this);  // iOS's new photos in Android's gallery
+        new Thread(() -> IosApps.publish(app), "apps").start();  // iOS's apps in iDroid's long-press menu
+        if (!GuestFiles.isOff(guestRoot, "photos")) PhotosOut.start(this);
+        SendToAndroid.start(this);  // what iOS puts in On My iPhone > Send to Android, in Download/iOS  // iOS's new photos in Android's gallery
         if (!GuestFiles.isOff(guestRoot, "nowplaying") && !GuestFiles.isOff(guestRoot, "hostd"))
             NowPlaying.start(this, () -> link);  // what iOS plays, in Android's media controls
         // Asked once a showing, together: a refusal is not asked again until the next.

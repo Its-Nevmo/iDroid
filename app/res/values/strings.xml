@@ -5,6 +5,9 @@
     <string name="status_first_boot_detail">This takes about a minute. Later starts are faster.</string>
     <string name="status_failed">iOS did not start</string>
     <string name="status_failed_detail">Its log is files/ikernel.log</string>
+    <!-- Hardware rendering refused a pipeline iOS needs: the same system, booted on the CPU. -->
+    <string name="status_no_gpu">Starting iOS on the CPU</string>
+    <string name="status_no_gpu_detail">This GPU driver cannot build one of the pipelines iOS needs. Software rendering instead: slower, but it starts.</string>
 
     <!-- The first-run guide (SetupActivity). -->
     <string name="setup_step">Step %1$d of %2$d</string>
@@ -145,4 +148,16 @@
     </plurals>
     <string name="openurl_target">Open in iOS</string>
     <string name="openurl_unavailable">Cannot open in iOS: set up iOS first, or "openurl" is switched off.</string>
+    <string name="send_to_android_channel">Files from iOS</string>
+    <string name="send_to_android_received">Received from iOS (Download/iOS)</string>
+    <string name="ios_apps">iOS apps</string>
+    <string name="ios_apps_hint">Tap to open in iOS; touch and hold to add to the home screen.</string>
+    <string name="ios_apps_empty">No iOS apps listed yet: start iOS once and wait a minute.</string>
+    <string name="ios_apps_no_pin">This launcher cannot pin shortcuts.</string>
+    <string name="ios_apps_unavailable">Cannot open iOS apps: set up iOS first, or "apps" is switched off.</string>
+    <string name="local_open">Open local IPSW</string>
+    <string name="local_verify">Checking local firmware integrity</string>
+    <string name="local_install">Preparing from local IPSW</string>
+    <string name="local_cancel">Cancel preparation</string>
+    <string name="local_hint">Select the original iPhone 14 IPSW from local storage. Small Apple key requests may still be needed.</string>
 </resources>

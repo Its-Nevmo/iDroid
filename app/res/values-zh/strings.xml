@@ -4,6 +4,9 @@
     <string name="status_first_boot_detail">大约需要一分钟，以后启动会更快。</string>
     <string name="status_failed">iOS 没有启动</string>
     <string name="status_failed_detail">日志在 files/ikernel.log</string>
+    <!-- 硬件渲染拒绝了 iOS 需要的管线：同一套系统，改用 CPU 启动。 -->
+    <string name="status_no_gpu">正在改用软件渲染启动 iOS</string>
+    <string name="status_no_gpu_detail">这台设备的 GPU 驱动无法构建 iOS 需要的某个管线，已自动改用 CPU 渲染（较慢，但能进系统）。</string>
 
     <string name="setup_step">第 %1$d 步，共 %2$d 步</string>
     <string name="next">下一步</string>
@@ -141,4 +144,16 @@
     </plurals>
     <string name="openurl_target">在 iOS 中打开</string>
     <string name="openurl_unavailable">无法在 iOS 中打开：请先设置 iOS，或 "openurl" 已关闭。</string>
+    <string name="send_to_android_channel">来自 iOS 的文件</string>
+    <string name="send_to_android_received">已从 iOS 接收（Download/iOS）</string>
+    <string name="ios_apps">iOS 应用</string>
+    <string name="ios_apps_hint">轻点在 iOS 中打开；按住可添加到主屏幕。</string>
+    <string name="ios_apps_empty">尚未列出 iOS 应用：请先启动 iOS 并等待一分钟。</string>
+    <string name="ios_apps_no_pin">此启动器无法固定快捷方式。</string>
+    <string name="ios_apps_unavailable">无法打开 iOS 应用：请先设置 iOS，或 "apps" 已关闭。</string>
+    <string name="local_open">打开本地 IPSW</string>
+    <string name="local_verify">校验本地固件完整性</string>
+    <string name="local_install">正在从本地 IPSW 准备系统</string>
+    <string name="local_cancel">取消准备</string>
+    <string name="local_hint">请选择手机本地的原始 iPhone 14 IPSW。首次安装可能仍需联网获取少量 Apple 密钥数据。</string>
 </resources>

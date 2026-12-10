@@ -136,6 +136,21 @@
                 <data android:mimeType="video/*" />
             </intent-filter>
         </activity>
+        <!-- iOS's apps, listed and pinned to Android's home screen (IosApps); a shortcut's target (IosApps$Launch). -->
+        <activity
+            android:name=".IosApps"
+            android:exported="true"
+            android:label="@string/ios_apps"
+            android:theme="@android:style/Theme.DeviceDefault.DayNight"
+            android:taskAffinity="dev.idroid.panel.apps"
+            android:excludeFromRecents="true" />
+        <activity
+            android:name=".IosApps$Launch"
+            android:exported="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:noHistory="true" />
         <!-- Web links opened in iOS: as a browser Android offers, and shared text (OpenInIosActivity). -->
         <activity
             android:name=".OpenInIosActivity"
