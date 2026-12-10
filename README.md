@@ -328,8 +328,10 @@ the app it is from.
 
 **Send to Android**: iOS's Files app gets a folder "Send to Android" in On My iPhone. A file
 saved or moved there (Share > Save to Files, from any iOS app) is moved to Android's
-`Download/iOS` folder, with a notification that opens it. "sendtoandroid" in `files/guest-off`
-switches it off. Experimental: not yet tested on a device.
+`Download/iOS` folder, with a notification that opens it. Files Safari downloads (On My
+iPhone/Downloads) are copied there too as they finish, and stay in iOS. "sendtoandroid" in
+`files/guest-off` switches both off, "downloads" only the copying of downloads. Experimental:
+not yet tested on a device.
 
 **Haptics** are experimental: the speaker's driver also gives the audio server a haptic
 actuator, an output device named "Haptics" that is never a default. What is played to it is
