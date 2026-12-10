@@ -2141,6 +2141,38 @@ index 53a158722bc870a00f5f3822e748da7273d26cdf..b9869d3cb66209b72b538e754ff730e4
      let one = per_lane_f(fb, [1.0; 4])?;
      fb.vector_shuffle(fractions, one, &[0, 1, 2, 7])
  }
+diff --git a/crates/metal2vulkan/src/metal/format/planes.rs b/crates/metal2vulkan/src/metal/format/planes.rs
+index 6e86cc1bdb9decdf8e32e376a96a841d86825411..43d2c09048bf1ef5fec6d238da88e3a5878dfca3 100644
+--- a/crates/metal2vulkan/src/metal/format/planes.rs
++++ b/crates/metal2vulkan/src/metal/format/planes.rs
+@@ -51,7 +51,11 @@ pub fn plane_formats(pf: PixelFormat) -> Option<[PixelFormat; 2]> {
+         (10, false, ChromaSubsampling::Chroma420, YCbCrReads::Converted) => {
+             Some([PixelFormat::R16Unorm, PixelFormat::RG16Unorm])
+         }
+-        (8, false, ChromaSubsampling::Chroma420, YCbCrReads::Codes)
++        // iDroid: `YCBCR8_420_2P` too (`(8, 420, Converted)`), the format of a `'420v'` or
++        // `'420f'` surface's texture (Photos' thumbnails and video frames), which was otherwise
++        // refused over the surface's planes: its reads are Metal's texels, its linear samples
++        // the device's filter of each plane, converted (`PrecisionNote::PlaneSampleConversion`).
++        (8, false, ChromaSubsampling::Chroma420, YCbCrReads::Codes | YCbCrReads::Converted)
+         | (8, false, ChromaSubsampling::Chroma444, YCbCrReads::Codes | YCbCrReads::Converted) => {
+             Some([PixelFormat::R8Unorm, PixelFormat::RG8Unorm])
+         }
+diff --git a/crates/metal2vulkan/src/metal/resource_word.rs b/crates/metal2vulkan/src/metal/resource_word.rs
+index 35f0abbc750b1a4f32ac1ec3b254e93e4a1117ad..50b270d259ed073f67245a34baf5cc305432b987 100644
+--- a/crates/metal2vulkan/src/metal/resource_word.rs
++++ b/crates/metal2vulkan/src/metal/resource_word.rs
+@@ -266,7 +266,9 @@ mod tests {
+             TextureWord(full_709).ycbcr_conversion(),
+             Ok(Some((YCbCrRange::Full, YCbCrMatrix::Bt709)))
+         );
+-        let eight = PixelFormat::YCBCR84202P;
++        // iDroid: YCBCR8_420_2P is held as its planes (`metal::format::plane_formats`); the 4:2:2
++        // format is not.
++        let eight = PixelFormat::YCBCR84222P;
+         let none = TextureWord::of_ycbcr(eight, d, YCbCrRange::Video, YCbCrMatrix::Bt601);
+         assert_eq!(none, None);
+         assert_eq!(
 diff --git a/crates/metal2vulkan/src/pipeline/color_writes.rs b/crates/metal2vulkan/src/pipeline/color_writes.rs
 index b0442871f8940bf56406a778f6d67c915886fa72..8471786908121febf6a79b5f3e687f405cbb84f1 100644
 --- a/crates/metal2vulkan/src/pipeline/color_writes.rs
@@ -2256,7 +2288,7 @@ index f37f4fb175114f045b312c975834bca84a998ac7..f20a1ab00efb5d465d505f3a306fdb71
          crate::pipeline::color_writes::word_colors(d.color_attachments, d.alpha_to_coverage, p);
      if v.input_attachments {
 diff --git a/crates/metal2vulkan/src/pipeline/extended_blend.rs b/crates/metal2vulkan/src/pipeline/extended_blend.rs
-index 422325999c73cb9b265c82d70b9346b59225380d..5ed222d84130833d6a40b745d81bd2ab6a681cc1 100644
+index 422325999c73cb9b265c82d70b9346b59225380d..60bdc43be0c1eb7601472988f7d009b210039e17 100644
 --- a/crates/metal2vulkan/src/pipeline/extended_blend.rs
 +++ b/crates/metal2vulkan/src/pipeline/extended_blend.rs
 @@ -156,9 +156,60 @@ pub(crate) fn folds(pf: PixelFormat, f: BlendFactor) -> bool {
@@ -2353,16 +2385,82 @@ index 422325999c73cb9b265c82d70b9346b59225380d..5ed222d84130833d6a40b745d81bd2ab
      }
      Some((out, [rgb_op, alpha_op]))
  }
-@@ -245,7 +302,7 @@ fn reads(pf: PixelFormat, b: &ExtendedUnormBlend) -> Option<([Read; 2], [vk::Ble
+@@ -245,7 +302,73 @@ fn reads(pf: PixelFormat, b: &ExtendedUnormBlend) -> Option<([Read; 2], [vk::Ble
  /// Whether link blends an attachment of `pf` under Metal's blend `b` (the module docs): its
  /// factors and operations are covered. A blend a device lacks the features for is not told apart.
  pub(crate) fn covered(pf: PixelFormat, b: &ExtendedUnormBlend) -> bool {
 -    reads(pf, b).is_some()
 +    reads(pf, b, false).is_some()
++}
++
++/// iDroid: a blend of `RGB10A8_2P_XR10`'s color plane that [`covered`] holds, standing in for
++/// Metal's `b` where it does not (`None` where it does, or for another format). The color plane's
++/// blend cannot read the alpha plane, nor the source's color past color attachment 0, and every
++/// refused pipeline aborts the process that asked for it (WebKit's GPU process, and with it
++/// Safari's page: `fixed_frag_lph_cph`, "cause TwoPlaneBlend"). So the alpha plane is taken as
++/// opaque, as `BGR10_XR`'s is (a destination alpha 1, a saturated source alpha 0 in a color term),
++/// the source's color as a destination factor is read as its alpha (a premultiplied source's
++/// coverage), and a factor nothing here reads (a destination color, the blend color) as the
++/// nearest of one and the source's alpha; a reverse subtraction keeps the destination. The alpha
++/// plane's own blend ([`plane_blend`]) is Metal's: only the color terms change. Where a stand-in
++/// differs from Metal's blend the colors can differ; the pipeline carries the blend notes
++/// ([`notes`]) of the stand-in, and the host logs each blend it stands in for once.
++pub(crate) fn two_plane_stand_in(
++    pf: PixelFormat,
++    b: &ExtendedUnormBlend,
++) -> Option<ExtendedUnormBlend> {
++    use BlendFactor as F;
++    if !planes(pf) || covered(pf, b) {
++        return None;
++    }
++    let source = |f: BlendFactor| match f {
++        F::DestinationAlpha => F::One,
++        F::OneMinusDestinationAlpha | F::SourceAlphaSaturated => F::Zero,
++        F::DestinationColor
++        | F::OneMinusDestinationColor
++        | F::BlendColor
++        | F::OneMinusBlendColor
++        | F::BlendAlpha
++        | F::OneMinusBlendAlpha
++        | F::Source1Color
++        | F::OneMinusSource1Color
++        | F::Source1Alpha
++        | F::OneMinusSource1Alpha
++        | F::Unspecialized => F::One,
++        other => other,
++    };
++    let destination = |f: BlendFactor| match f {
++        F::DestinationAlpha | F::DestinationColor | F::BlendColor | F::BlendAlpha => F::One,
++        F::OneMinusDestinationAlpha | F::SourceAlphaSaturated => F::Zero,
++        F::SourceColor | F::Source1Color | F::Source1Alpha => F::SourceAlpha,
++        F::OneMinusSourceColor
++        | F::OneMinusDestinationColor
++        | F::OneMinusBlendColor
++        | F::OneMinusBlendAlpha
++        | F::OneMinusSource1Color
++        | F::OneMinusSource1Alpha
++        | F::Unspecialized => F::OneMinusSourceAlpha,
++        other => other,
++    };
++    let mut s = *b;
++    match b.rgb_operation {
++        BlendOperation::ReverseSubtract | BlendOperation::Unspecialized => {
++            s.source_rgb = F::Zero;
++            s.destination_rgb = F::One;
++            s.rgb_operation = BlendOperation::Add;
++        }
++        _ => {
++            s.source_rgb = source(b.source_rgb);
++            s.destination_rgb = destination(b.destination_rgb);
++        }
++    }
++    // Every color term this leaves is one `reads` takes; one it would not is left as Metal's,
++    // which [`covered`] then refuses as before.
++    covered(pf, &s).then_some(s)
  }
  
  /// The value of `X`, the source term the function writes ([`window_holds`]), of Metal's source
-@@ -334,9 +391,21 @@ pub(crate) fn notes(pf: PixelFormat, b: &ExtendedUnormBlend) -> Vec<PrecisionNot
+@@ -334,9 +457,21 @@ pub(crate) fn notes(pf: PixelFormat, b: &ExtendedUnormBlend) -> Vec<PrecisionNot
  /// is Metal's (naming `FormatCause::TwoPlaneBlend` for `RGB10A8_2P_XR10`),
  /// `Unsupported{DualSourceBlending, Feature(DualSrcBlend)}` where a second output gives it and
  /// the device has no dual-source blending, and the descriptor's own errors.
@@ -2384,7 +2482,7 @@ index 422325999c73cb9b265c82d70b9346b59225380d..5ed222d84130833d6a40b745d81bd2ab
  ) -> Result<Option<ExtendedBlend>, Error> {
      use vk::BlendFactor as V;
      // Metal 4's placeholders resolve to their slot's own default first.
-@@ -355,7 +424,7 @@ pub(crate) fn extended_blend(
+@@ -355,7 +490,7 @@ pub(crate) fn extended_blend(
          return Err(refused());
      }
      let b = ExtendedUnormBlend::of(a);
@@ -2393,7 +2491,7 @@ index 422325999c73cb9b265c82d70b9346b59225380d..5ed222d84130833d6a40b745d81bd2ab
      let synthesized = reads.iter().any(|r| matches!(r, Read::Synthesized(..)));
      let factor = |r: Read| match r {
          Read::Constant(v) => v,
-@@ -366,21 +435,27 @@ pub(crate) fn extended_blend(
+@@ -366,21 +501,27 @@ pub(crate) fn extended_blend(
          Read::Alpha(false) => V::SRC_ALPHA,
          Read::Alpha(true) => V::ONE_MINUS_SRC_ALPHA,
      };
@@ -2428,7 +2526,7 @@ index 422325999c73cb9b265c82d70b9346b59225380d..5ed222d84130833d6a40b745d81bd2ab
      };
      if state.reads_second_output() && !p.fields().fragment.dual_src_blend {
 diff --git a/crates/metal2vulkan/src/pipeline/extended_blend/tests.rs b/crates/metal2vulkan/src/pipeline/extended_blend/tests.rs
-index 451c00c5c27651fa85a4c6020b3c8a63e1a61c95..dd50a18249c8ec41abb1d11b6baf6becb3d7c49b 100644
+index 451c00c5c27651fa85a4c6020b3c8a63e1a61c95..bb9be8854d7debb742e9840c50a51d19a30cc4d0 100644
 --- a/crates/metal2vulkan/src/pipeline/extended_blend/tests.rs
 +++ b/crates/metal2vulkan/src/pipeline/extended_blend/tests.rs
 @@ -122,7 +122,7 @@ fn every_factor_pair_and_operation_is_classified_at_the_corners() {
@@ -2440,7 +2538,7 @@ index 451c00c5c27651fa85a4c6020b3c8a63e1a61c95..dd50a18249c8ec41abb1d11b6baf6bec
                          assert!(refused, "{what}: uncovered");
                          counted[0] += 1;
                          continue;
-@@ -343,3 +343,78 @@ fn two_plane_blends_split_between_the_planes() {
+@@ -343,3 +343,129 @@ fn two_plane_blends_split_between_the_planes() {
      let e = plane_blend(&two_plane(F::One, F::Source1Alpha, O::Add), &p).expect_err("second");
      assert!(two_plane_refusal(&e), "{e}");
  }
@@ -2519,6 +2617,57 @@ index 451c00c5c27651fa85a4c6020b3c8a63e1a61c95..dd50a18249c8ec41abb1d11b6baf6bec
 +    assert_eq!(b.lanes, None);
 +    assert!(!b.state.reads_second_output());
 +}
++
++/// iDroid: every color blend of `RGB10A8_2P_XR10` the module refuses has a stand-in
++/// ([`two_plane_stand_in`]) that it covers, which keeps the covered factors Metal gave and the
++/// alpha terms as they are; a covered blend, and a blend of another format, has none.
++#[test]
++fn every_refused_two_plane_blend_has_a_covered_stand_in() {
++    use BlendFactor as F;
++    let pf = PixelFormat::RGB10A82PXR10;
++    let mut stood_in = 0;
++    for &src in BlendFactor::ALL {
++        for &dst in BlendFactor::ALL {
++            for &op in BlendOperation::ALL {
++                let b = blend(src, dst, op);
++                for other in [PixelFormat::BGR10XR, PixelFormat::BGRA10XR] {
++                    assert_eq!(two_plane_stand_in(other, &b), None);
++                }
++                let Some(s) = two_plane_stand_in(pf, &b) else {
++                    assert!(covered(pf, &b), "{src:?} {dst:?} {op:?}: refused, no stand-in");
++                    continue;
++                };
++                stood_in += 1;
++                assert!(!covered(pf, &b));
++                assert!(covered(pf, &s), "{src:?} {dst:?} {op:?} -> {s:?}");
++                assert_eq!(
++                    (s.source_alpha, s.destination_alpha, s.alpha_operation),
++                    (b.source_alpha, b.destination_alpha, b.alpha_operation)
++                );
++                let kept = [F::Zero, F::One, F::SourceAlpha, F::OneMinusSourceAlpha];
++                if op != BlendOperation::ReverseSubtract && op != BlendOperation::Unspecialized {
++                    if kept.contains(&dst) {
++                        assert_eq!(s.destination_rgb, dst, "{src:?} {dst:?} {op:?}");
++                    }
++                    if folds(pf, src) {
++                        assert_eq!(s.source_rgb, src, "{src:?} {dst:?} {op:?}");
++                    }
++                }
++            }
++        }
++    }
++    assert!(stood_in > 0);
++    // Destination-over (Porter-Duff), premultiplied: the alpha plane taken as opaque keeps the
++    // destination.
++    let over = two_plane_stand_in(
++        pf,
++        &blend(F::OneMinusDestinationAlpha, F::One, BlendOperation::Add),
++    );
++    assert_eq!(
++        over.map(|s| (s.source_rgb, s.destination_rgb)),
++        Some((F::Zero, F::One))
++    );
++}
 diff --git a/crates/metal2vulkan/src/pipeline/link/graphics.rs b/crates/metal2vulkan/src/pipeline/link/graphics.rs
 index ee6298998521e63469bd69ebe125d6f79957b6fc..61fd78189b2e1cb64bb69794f544f7f3de04421c 100644
 --- a/crates/metal2vulkan/src/pipeline/link/graphics.rs
@@ -2556,7 +2705,7 @@ index ee6298998521e63469bd69ebe125d6f79957b6fc..61fd78189b2e1cb64bb69794f544f7f3
      }
      Ok(())
 diff --git a/crates/metal2vulkan/src/pipeline/lower_inputs.rs b/crates/metal2vulkan/src/pipeline/lower_inputs.rs
-index b1d7e69ebbda4ed104f60be6a604b24c85480bf5..668b3b3a777dce01c5eb1600e08fe8461297e145 100644
+index b1d7e69ebbda4ed104f60be6a604b24c85480bf5..1922aa133ec39f71039f7ddcd801a0904f7c68a6 100644
 --- a/crates/metal2vulkan/src/pipeline/lower_inputs.rs
 +++ b/crates/metal2vulkan/src/pipeline/lower_inputs.rs
 @@ -849,6 +849,12 @@ pub struct ExtendedUnormColor {
@@ -2596,6 +2745,75 @@ index b1d7e69ebbda4ed104f60be6a604b24c85480bf5..668b3b3a777dce01c5eb1600e08fe846
  }
  
  /// Metal's blend at a color attachment of `BGR10_XR` or `BGRA10_XR`
+@@ -905,14 +921,26 @@ impl ExtendedUnormBlend {
+     /// (`ColorAttachmentDescriptor::specialized`).
+     pub fn of(c: &crate::pipeline::ColorAttachmentDescriptor) -> ExtendedUnormBlend {
+         let c = c.specialized();
+-        ExtendedUnormBlend {
++        let metal = ExtendedUnormBlend {
+             source_rgb: c.source_rgb_blend_factor,
+             destination_rgb: c.destination_rgb_blend_factor,
+             rgb_operation: c.rgb_blend_operation,
+             source_alpha: c.source_alpha_blend_factor,
+             destination_alpha: c.destination_alpha_blend_factor,
+             alpha_operation: c.alpha_blend_operation,
++        };
++        // iDroid: on Android, a two-plane XR10 color plane's blend that the translator would
++        // refuse takes a stand-in (`pipeline::extended_blend::two_plane_stand_in`), unless
++        // `IDROID_TWO_PLANE_EXACT=1` (the app's "two-plane-blend" in files/guest-off).
++        if idroid_two_plane_stand_ins() {
++            if let Some(s) =
++                crate::pipeline::extended_blend::two_plane_stand_in(c.pixel_format, &metal)
++            {
++                idroid_log_stand_in(&metal, &s);
++                return s;
++            }
+         }
++        metal
+     }
+ 
+     /// Whether this blend stores its source as it is at an attachment of `pf`: one and zero,
+@@ -936,6 +964,40 @@ impl ExtendedUnormBlend {
+     }
+ }
+ 
++/// iDroid: whether two-plane XR10 blends take stand-ins
++/// ([`ExtendedUnormBlend::of`]): on Android, unless `IDROID_TWO_PLANE_EXACT=1`. Read once.
++fn idroid_two_plane_stand_ins() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| {
++        cfg!(target_os = "android")
++            && std::env::var("IDROID_TWO_PLANE_EXACT").as_deref() != Ok("1")
++    })
++}
++
++/// iDroid: one line on the host's standard error (gpu-host.log) for each Metal blend a stand-in
++/// takes the place of, the first time.
++fn idroid_log_stand_in(metal: &ExtendedUnormBlend, s: &ExtendedUnormBlend) {
++    static SEEN: std::sync::Mutex<Vec<ExtendedUnormBlend>> = std::sync::Mutex::new(Vec::new());
++    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
++    if seen.contains(metal) {
++        return;
++    }
++    seen.push(*metal);
++    eprintln!(
++        "metal2vulkan: two-plane XR10 blend stood in for: rgb {:?} {:?} {:?}, alpha {:?} {:?} {:?} \
++         -> rgb {:?} {:?} {:?}",
++        metal.source_rgb,
++        metal.destination_rgb,
++        metal.rgb_operation,
++        metal.source_alpha,
++        metal.destination_alpha,
++        metal.alpha_operation,
++        s.source_rgb,
++        s.destination_rgb,
++        s.rgb_operation
++    );
++}
++
+ /// One channel of the second output a fragment function writes for an attachment held with its
+ /// channels rotated (`LoweringInputs::rotated_factors`): a constant, or a channel of its first
+ /// output to the attachment as the function returns it, so the blend reads the very value
 diff --git a/crates/metal2vulkan/src/pipeline/testing.rs b/crates/metal2vulkan/src/pipeline/testing.rs
 index 249d021da7555ca485f3bd534adf422ce010aa5d..650ad7920cff15c35638bfac62367e6da9730882 100644
 --- a/crates/metal2vulkan/src/pipeline/testing.rs

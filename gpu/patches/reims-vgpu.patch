@@ -1521,7 +1521,7 @@ index abf4d60f458caf63e727853331bf8da7fa6af9a9..a83f7298190bf72530b215ccd0dee39c
  pub use buffer::{KnownBlocks, RestoreFence, RtBuffer, import_known, pages_memory_kind};
  pub use command::RtCommandBuffer;
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
-index 449e4d6ed3f3620cac8ce76ace58951bd58c24b4..9b2b433e6aac1b53166dab07a20a325020c3df16 100644
+index 449e4d6ed3f3620cac8ce76ace58951bd58c24b4..3a38a19f0504ff24e66c5ab2a46751739c48f048 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
 @@ -1744,7 +1744,7 @@ pub(super) fn import_pages(
@@ -1758,7 +1758,48 @@ index 449e4d6ed3f3620cac8ce76ace58951bd58c24b4..9b2b433e6aac1b53166dab07a20a3250
  }
  
  impl RtObj<RtBuffer> {
-@@ -4902,7 +4902,7 @@ mod tests {
+@@ -3296,6 +3296,9 @@ fn ycbcr_conversion(
+         P::RGB84202P => (*b"420v", *b"420f", true, false),
+         P::RGB84442P => (*b"444v", *b"444f", true, false),
+         P::YCBCR84442P => (*b"444v", *b"444f", false, true),
++        // iDroid: YCBCR8_420_2P, which metal2vulkan's iDroid patch holds as its planes: Photos'
++        // `'420f'` thumbnails were refused. No matrix reads as BT.601, as for `YCBCR8_444_2P`.
++        P::YCBCR84202P => (*b"420v", *b"420f", false, true),
+         // RGB10A8_2P_XR10: its texture reads neither (the doc above says why).
+         P::RGB10A82PXR10 => return Some((rt::YCbCrRange::Video, rt::YCbCrMatrix::Bt601)),
+         // YCBCR10_420_2P: unbuilt, its linear samples differing from Metal's beyond rt's
+@@ -4519,8 +4522,9 @@ mod tests {
+         assert!(over(descriptor(20, 8, 4), lone).is_none());
+         assert_eq!(counted(metal), before.0 + 1);
+         assert!(over(descriptor(20, 8, 4), plane(2, 160, Some(facts))).is_none());
+-        // YCBCR8_420_2P, YCBCR10_420_2P over plane 1 and over plane 0 of a surface with no matrix.
+-        assert!(over(descriptor(500, 8, 4), plane(0, 32, Some(facts))).is_none());
++        // YCBCR8_420_2P over plane 1 (iDroid: over plane 0 it is rt's texture over both planes),
++        // YCBCR10_420_2P over plane 1 and over plane 0 of a surface with no matrix.
++        assert!(over(descriptor(500, 8, 4), plane(1, 160, Some(facts))).is_none());
+         assert!(over(descriptor(505, 4, 2), plane(1, 160, Some(facts))).is_none());
+         assert!(over(descriptor(505, 8, 4), plane(0, 32, Some(facts))).is_none());
+         assert_eq!(
+@@ -4771,7 +4775,9 @@ mod tests {
+             };
+             let (full, weights) = match pf {
+                 540 | 542 => return codes(cr, y, cb),
+-                503 => (true, [(-8, 11483), (-2816, -5850), (14518, 8)]),
++                // iDroid: YCBCR8_420_2P over a full-range '420f' surface with no matrix (BT.601), as
++                // `YCBCR8_444_2P` over a '444f' one.
++                500 | 503 => (true, [(-8, 11483), (-2816, -5850), (14518, 8)]),
+                 // YCBCR10_420_2P over a video-range 'x420' surface of BT.2020, which no case makes
+                 // while it stays unbuilt (`ycbcr_conversion`).
+                 _ => (false, [(0, 13806), (-1540, -5349), (17614, -1)]),
+@@ -4812,6 +4818,7 @@ mod tests {
+                 (4, 2),
+             ),
+             (503, b"444f", None, (full, bt601), 8, (4, 2)),
++            (500, b"420f", None, (full, bt601), 8, (2, 1)),
+         ];
+         let (gap, unbuilt) = (RtRefusal::Gap.code(), Unbuilt::IosurfaceTexture.code());
+         for (pf, os_type, matrix, conversion, bits, chroma) in cases {
+@@ -4902,7 +4909,7 @@ mod tests {
      /// its `contents` the bytes; each release runs once rt freed its import, and the device then
      /// forgets its mapping. Where the device imports no dma-buf, the buffer is made over a copy,
      /// counted, and the test says so.
@@ -1767,7 +1808,7 @@ index 449e4d6ed3f3620cac8ce76ace58951bd58c24b4..9b2b433e6aac1b53166dab07a20a3250
      #[test]
      fn dma_bufs_of_pages_on_vulkan() {
          use crate::core::num::ToU64 as _;
-@@ -5111,7 +5111,7 @@ mod tests {
+@@ -5111,7 +5118,7 @@ mod tests {
      /// made by the host, and not as too large for one dma-buf; its bytes are the pages the view
      /// shows, which a blit reads and writes. The device then makes buffers, and imports a run of
      /// pages, as before.
@@ -1776,7 +1817,7 @@ index 449e4d6ed3f3620cac8ce76ace58951bd58c24b4..9b2b433e6aac1b53166dab07a20a3250
      #[test]
      fn views_of_two_runs_on_vulkan() {
          use crate::core::num::ToUsize as _;
-@@ -5249,7 +5249,7 @@ mod tests {
+@@ -5249,7 +5256,7 @@ mod tests {
      /// whose bytes a blit reads and writes through the import. Its deallocator runs once rt freed
      /// the import, and the device then forgets it. Where the host makes no dma-buf (no udmabuf),
      /// the buffer is made over a copy, counted, and the test says so.
@@ -1785,7 +1826,7 @@ index 449e4d6ed3f3620cac8ce76ace58951bd58c24b4..9b2b433e6aac1b53166dab07a20a3250
      #[test]
      fn a_region_span_imports_as_a_dma_buf_where_no_pointer_is_taken_on_vulkan() {
          let platform = RtPlatform::new();
-@@ -5344,7 +5344,7 @@ mod tests {
+@@ -5344,7 +5351,7 @@ mod tests {
      /// copy, counted as too large, copied and as no several dma-bufs imported. Its `contents` are
      /// the view, whose last page is the file's last run. Where the host makes no dma-buf, or
      /// udmabuf takes more runs than the test makes, unchecked.
@@ -1794,7 +1835,7 @@ index 449e4d6ed3f3620cac8ce76ace58951bd58c24b4..9b2b433e6aac1b53166dab07a20a3250
      #[test]
      fn views_past_one_dma_buf_on_vulkan() {
          use crate::core::num::ToUsize as _;
-@@ -5499,7 +5499,7 @@ mod tests {
+@@ -5499,7 +5506,7 @@ mod tests {
      /// no dma-buf went, each once; else by its pointer. Where rt refuses that pointer too (RADV's,
      /// of a file's pages), made over a copy, counted as refused and copied. Its bytes are the
      /// pages the view shows.
@@ -1803,7 +1844,7 @@ index 449e4d6ed3f3620cac8ce76ace58951bd58c24b4..9b2b433e6aac1b53166dab07a20a3250
      #[test]
      fn views_whose_dma_buf_went_nowhere_count_why_on_vulkan() {
          use crate::core::num::ToUsize as _;
-@@ -5572,7 +5572,7 @@ mod tests {
+@@ -5572,7 +5579,7 @@ mod tests {
      /// files again: by its pointer, or, where rt refuses that (RADV's, of a file's pages), as a
      /// dma-buf of the files behind them, or a copy, none counted as from its files. Its bytes are
      /// the pages the view shows. Where views are not mapped through dma-bufs here, unchecked.
@@ -1812,7 +1853,7 @@ index 449e4d6ed3f3620cac8ce76ace58951bd58c24b4..9b2b433e6aac1b53166dab07a20a3250
      #[test]
      fn views_after_one_refused_through_dma_bufs_are_mapped_from_files_on_vulkan() {
          use crate::core::num::ToUsize as _;
-@@ -5655,7 +5655,7 @@ mod tests {
+@@ -5655,7 +5662,7 @@ mod tests {
      /// behind them, or a copy, none counted as from its files. Nothing set views from their files
      /// for every view. Its bytes are the pages the view shows. Where the host makes no dma-buf, or
      /// udmabuf takes 4,096 runs or more, unchecked.
@@ -1821,7 +1862,7 @@ index 449e4d6ed3f3620cac8ce76ace58951bd58c24b4..9b2b433e6aac1b53166dab07a20a3250
      #[test]
      fn views_past_one_dma_buf_are_mapped_from_files_where_none_several_bind_on_vulkan() {
          use crate::core::num::ToUsize as _;
-@@ -5736,7 +5736,7 @@ mod tests {
+@@ -5736,7 +5743,7 @@ mod tests {
      /// lies in a dma-buf's mapping, and one over a run of a file's pages, whose pointer goes
      /// first, are each made over a copy, counted as refused, copied, and as both refused once.
      /// Their `contents` are the pages. Where the host makes no dma-buf, unchecked.

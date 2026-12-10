@@ -289,6 +289,13 @@ final class Gpu {
             air.mkdirs();
             b.environment().put("REIMS_VGPU_REFUSED_AIR_DIR", air.getPath());
         }
+        // A blend into a two-plane XR10 target (WebKit's wide-colour layers) that metal2vulkan
+        // cannot carry out exactly takes a near stand-in rather than a refused pipeline, which
+        // ends WebKit's GPU process (Safari's white pages); gpu-host.log names each blend so
+        // replaced ("two-plane XR10 blend stood in for"). Off: "two-plane-blend" in
+        // files/guest-off, which refuses them again.
+        if (GuestFiles.isOff(new File(home, "root"), "two-plane-blend"))
+            b.environment().put("IDROID_TWO_PLANE_EXACT", "1");
         if (trial(home, "effects")) b.environment().put("IDROID_ALPHA_OPAQUE", "1");
         if (trial(home, "raster-order")) b.environment().put("IDROID_RASTER_ORDER", "1");
     }
