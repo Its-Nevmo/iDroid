@@ -73,6 +73,7 @@ public final class MainActivity extends Activity {
         panel.setLink(link);
         homeReady = new HomeReady(this, panel);
         location = new Location(this);
+        motion = new Motion(this);
         android.widget.FrameLayout root = new android.widget.FrameLayout(this);
         root.setBackgroundColor(0xff000000);
         root.addView(panel);
@@ -194,6 +195,7 @@ public final class MainActivity extends Activity {
         link.start();
         // A sticky broadcast: the current state comes at once, then every change.
         registerReceiver(battery, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        motion.start(this, link);  // the accelerometer and gyroscope, to iOS
         sound = new AudioLink();
         sound.start();
         mic = new MicLink(this);  // records only while iOS takes input, and only if permitted
@@ -214,6 +216,7 @@ public final class MainActivity extends Activity {
     }
 
     private boolean askedMic;
+    private Motion motion;
 
     private static final int LOCATION_REQUEST = 1;
 
@@ -225,6 +228,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onStop() {
+        motion.stop();
         location.stop();
         unregisterReceiver(battery);
         mic.stop();

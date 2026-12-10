@@ -13,7 +13,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 
 /**
  * The client end of ikernel's panel link (kernel/hostlink.h): frames and the panel's power
- * state come in, touches, button changes and the battery go out. Reconnects for as long as it runs.
+ * state come in, touches, button changes, the battery and the motion sensors go out. Reconnects for as long as it runs.
  */
 final class PanelLink {
     static final int PORT = 27042;
@@ -24,6 +24,8 @@ final class PanelLink {
     private static final int TIME = 0x4D544449;   // 'IDTM'
     private static final int NO_PICTURES = 0x504E4449;  // 'IDNP'
     private static final int BATTERY = 0x54424449;  // 'IDBT'
+    private static final int ACCELEROMETER = 0x43414449;  // 'IDAC'
+    private static final int GYRO = 0x59474449;  // 'IDGY'
 
     /** Battery flags, as kernel/hostlink.h has them. */
     static final int BATTERY_CHARGING = 1, BATTERY_EXTERNAL = 2, BATTERY_FULL = 4;
@@ -94,6 +96,16 @@ final class PanelLink {
     void battery(int percent, int flags, int millivolts, int centiCelsius) {
         battery = new int[] {percent, flags, millivolts, centiCelsius};
         sendBattery();
+    }
+
+    /** An accelerometer sample: gravity and motion in g, on iOS's axes (Motion). */
+    void accelerometer(float x, float y, float z) {
+        send(packet(ACCELEROMETER).putFloat(x).putFloat(y).putFloat(z).putInt(0));
+    }
+
+    /** A gyroscope sample: radians a second about iOS's axes (Motion). */
+    void gyro(float x, float y, float z) {
+        send(packet(GYRO).putFloat(x).putFloat(y).putFloat(z).putInt(0));
     }
 
     private void sendBattery() {
