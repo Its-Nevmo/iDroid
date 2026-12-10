@@ -78,7 +78,12 @@ final class PanelLink {
     }
 
     void key(int usage, boolean down) {
-        send(packet(KEY).putInt(0x0C).putInt(usage).putInt(down ? 1 : 0).putInt(0));
+        key(0x0C, usage, down);
+    }
+
+    /** A key of another HID usage page than the consumer page's (7: a keyboard's). */
+    void key(int page, int usage, boolean down) {
+        send(packet(KEY).putInt(page).putInt(usage).putInt(down ? 1 : 0).putInt(0));
     }
 
     private static ByteBuffer packet(int magic) {

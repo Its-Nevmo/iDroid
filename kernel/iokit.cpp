@@ -31,6 +31,9 @@
 #include "vm.h"
 
 namespace idroid::iokit {
+
+bool g_keyboard_enabled = false; // --keyboard: a hardware keyboard service (the host has one attached)
+
 namespace {
 
 // Whether this process has met `key` before: for a diagnostic that says the same thing each
@@ -509,6 +512,74 @@ void add_network_stack() {
   g_nodes.push_back(std::move(n));
 }
 
+// A hardware keyboard: what the host's physical keyboard types
+// (keyboard page 7 keys, from the panel link) goes to it, as a Bluetooth keyboard's would.
+// Only with --keyboard (the app passes it when Android has a keyboard attached at boot): with
+// one, iOS takes a hardware keyboard to be there and keeps its on-screen keyboard down.
+constexpr uint32_t kUsagePageGenericDesktop = 0x01, kUsageKeyboard = 0x06, kUsagePageKeyboard = 0x07;
+
+Value number64(uint64_t v) {
+  Value n;
+  n.t = Value::kNumber;
+  n.num = v;
+  n.bits = 64;
+  return n;
+}
+
+void add_keyboard() {
+  if (!g_keyboard_enabled) return;
+  int platform = -1;
+  uint64_t top = 0;
+  for (size_t i = 0; i < g_nodes.size(); ++i) {
+    if (platform < 0 && g_nodes[i].cls == "AppleARMPE") platform = static_cast<int>(i);
+    if (g_nodes[i].id > top) top = g_nodes[i].id;
+  }
+  if (platform < 0) platform = 0;
+  auto str = [](const char* s) {
+    Value v;
+    v.t = Value::kString;
+    v.s = s;
+    return v;
+  };
+  Value no;
+  no.t = Value::kBool;
+  no.b = false;
+  Value yes = no;
+  yes.b = true;
+  Value usages;
+  usages.t = Value::kArray;
+  Value pair;
+  pair.t = Value::kDict;
+  pair.dict = {{"DeviceUsagePage", number64(kUsagePageGenericDesktop)}, {"DeviceUsage", number64(kUsageKeyboard)}};
+  usages.arr.push_back(pair);
+  Node n;
+  n.name = "keyboard";
+  n.cls = "IOHIDEventDriver";
+  n.chain = {"IOHIDEventDriver", "IOHIDEventService", "IOService", "IORegistryEntry", "OSObject"};
+  n.id = ++top;
+  n.planes = 1;
+  n.props.t = Value::kDict;
+  n.props.dict = {{"IOClass", str("IOHIDEventDriver")},
+                  {"IOProviderClass", str("IOHIDInterface")},
+                  {"IOUserClientClass", str("IOHIDEventServiceUserClient")},
+                  {"HIDServiceSupport", yes},
+                  {"Built-In", no},
+                  {"Transport", str("Bluetooth")},
+                  {"Product", str("Android Keyboard")},
+                  {"Manufacturer", str("iDroid")},
+                  {"VendorID", number64(0)},
+                  {"ProductID", number64(0)},
+                  {"LocationID", number64(0x4B4B)},
+                  {"CountryCode", number64(0)},
+                  {"StandardType", number64(0)},  // ANSI
+                  {"PrimaryUsagePage", number64(kUsagePageGenericDesktop)},
+                  {"PrimaryUsage", number64(kUsageKeyboard)},
+                  {"DeviceUsagePairs", usages}};
+  n.parent = platform;
+  g_nodes[platform].children.push_back(static_cast<int>(g_nodes.size()));
+  g_nodes.push_back(std::move(n));
+}
+
 void load() {
   if (g_loaded) return;
   g_loaded = true;
@@ -535,6 +606,7 @@ void load() {
   for (size_t i = 0; i < g_nodes.size() && g_battery < 0; ++i)
     if (conforms(g_nodes[i], "IOPMPowerSource")) g_battery = static_cast<int>(i);
   add_network_stack();
+  add_keyboard();
   ILOG(kLoad, "IOKit registry: %zu nodes", g_nodes.size());
 }
 
@@ -1136,6 +1208,7 @@ constexpr uint32_t kUsagePageConsumer = 0x0C, kUsagePageDigitizer = 0x0D;
 struct HidService {
   int node = -1;
   uint32_t usage_page = 0;       // PrimaryUsagePage: which of the host's events it reports
+  uint32_t usage = 0;            // PrimaryUsage
   uint32_t* queue = nullptr;     // mapped in the guest (this process is its only client)
   uint32_t notify_port = 0;      // the client's receive right, by name
 };
@@ -1150,6 +1223,7 @@ HidService* hid_service(int node) {
   HidService h;
   h.node = node;
   if (const Value* v = g_nodes[node].props.get("PrimaryUsagePage")) h.usage_page = static_cast<uint32_t>(v->num);
+  if (const Value* v = g_nodes[node].props.get("PrimaryUsage")) h.usage = static_cast<uint32_t>(v->num);
   g_hid.push_back(h);
   return &g_hid.back();
 }
@@ -1157,6 +1231,12 @@ HidService* hid_service(int node) {
 HidService* hid_service_for_page(uint32_t page) {
   for (auto& h : g_hid)
     if (h.usage_page == page) return &h;
+  return nullptr;
+}
+
+HidService* hid_service_for_usage(uint32_t page, uint32_t usage) {
+  for (auto& h : g_hid)
+    if (h.usage_page == page && h.usage == usage) return &h;
   return nullptr;
 }
 
@@ -1391,7 +1471,10 @@ void input_from_host(const hostlink::Input& in) {
     } else if (f.source != in.source) return;
     touch_from_host(*d, in.a, in.b, in.x, in.y, in.time_ns);
   } else if (in.kind == hostlink::Input::kKey) {
-    if (HidService* d = hid_service_for_page(kUsagePageConsumer)) key_from_host(*d, in.a >> 16, in.a & 0xffff, in.b != 0);
+    uint32_t page = in.a >> 16;
+    HidService* d = page == kUsagePageKeyboard ? hid_service_for_usage(kUsagePageGenericDesktop, kUsageKeyboard)
+                                               : hid_service_for_page(kUsagePageConsumer);
+    if (d) key_from_host(*d, page, in.a & 0xffff, in.b != 0);
   }
 }
 
@@ -1812,8 +1895,14 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         if (type != kHidEventServiceClientType) { out.ret = kIOReturnUnsupported; return true; }
         std::lock_guard<std::mutex> hold(g_hid_lock);
         hid_service(node);
-        hostlink::set_input_sink(input_from_host);
-        hostlink::start();
+        if (g_nodes[node].name == "keyboard") {
+          // Its keys come over the panel link too, to the touch sensor's client, which opens
+          // this as well (backboardd): opening it alone serves nothing.
+          ILOG(kLoad, "keyboard: opened");
+        } else {
+          hostlink::set_input_sink(input_from_host);
+          hostlink::start();
+        }
       }
       out.ports.push_back(ipc::kobject_port(Kobj::kIoConnect, g_conns.size() - 1));
       out.u32(0);  // result
