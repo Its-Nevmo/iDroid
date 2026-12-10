@@ -15,7 +15,7 @@ import (
 // Bump whenever launchdDisabledLabels, launchdDisabledAppExtensions, or
 // launchdCoreKeepLabels changes so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v3-f1\n"
+const launchdPruneVersion = "p1-2-v5-f1\n"
 
 // Daemons disabled in /private/var/db/com.apple.xpc.launchd/disabled.plist and removed
 // from /System/Library/xpc/launchd.plist. Covers hardware drivers absent on Android,
@@ -44,8 +44,6 @@ var launchdDisabledLabels = []string{
 	"com.apple.magicswitchd.companion",
 	"com.apple.companioninferenceserviced",
 	"com.apple.replicatord",
-	"com.apple.nanoregistryd",
-	"com.apple.nanoregistrylaunchd",
 	"com.apple.nanotimekitcompaniond",
 	"com.apple.watchpresenced",
 	"com.apple.visioncompaniond",
@@ -110,7 +108,6 @@ var launchdDisabledLabels = []string{
 	"com.apple.ap.adprivacyd",
 
 	// Background Duet / proactive / AI / Fitness+ schedulers that trigger boot storms.
-	"com.apple.dasd",
 	"com.apple.biomed",
 	"com.apple.contextstored",
 	"com.apple.coreduetd",
@@ -134,7 +131,6 @@ var launchdDisabledLabels = []string{
 	"com.apple.ThreadCommissionerService",
 
 	// Siri / Speech / AI / MicroLocation / AppIntents.
-	"com.apple.assistantd",
 	"com.apple.sirittsd",
 	"com.apple.corespeechd",
 	"com.apple.generativeexperiencesd",
@@ -255,12 +251,26 @@ var launchdDisabledLabels = []string{
 //	com.apple.coremedia.videocodecd.decompressionsession.xpc) and launchd restarts it every
 //	10 s, so an app playing a video through AVPlayer waits on it: Sneaky Sasquatch's two intro
 //	videos kept the screen black for about 25 s.
+//	com.apple.nanoregistryd, com.apple.nanoregistrylaunchd: NanoRegistry. On the first boot of
+//	a Data volume profiled sets TCC overrides while SpringBoard waits for its migration, and
+//	tccd asks NanoRegistry for the paired devices: with the daemon gone tccd never answers,
+//	and the boot stays on the Apple logo (issue #43).
+//	com.apple.dasd: the Duet activity scheduler. PosterBoard makes its poster store (and with it
+//	the Home Screen's wallpaper) in a task dasd runs: without it a new Data volume has no
+//	wallpaper, ever.
+//	com.apple.assistantd: Siri's daemon. Without it the Spotlight app is told again and again
+//	that dictation's availability changed, and asks again each time: a processor kept busy
+//	for as long as iOS runs.
 //	com.apple.chronod: WidgetKit's timelines. Without it no widget has an entry to draw, and
 //	the Home Screen's and Today View's widgets stay blank (the GPU is not the cause: SwiftUI's
 //	RenderBox draws them on the CPU, RB_DISABLE_GPU=1). Started on demand only (no RunAtLoad).
 var launchdReenabledLabels = []string{
 	"com.apple.videocodecd",
 	"com.apple.chronod",
+	"com.apple.nanoregistryd",
+	"com.apple.nanoregistrylaunchd",
+	"com.apple.dasd",
+	"com.apple.assistantd",
 }
 
 // Poster (wallpaper) AppExtensions removed from launchd.plist's AppExtensions table. None:
