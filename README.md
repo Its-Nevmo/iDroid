@@ -79,6 +79,7 @@ scripts/build.sh            # ikernel                -> build/android/ikernel
 scripts/build-audio.sh      # the speaker's driver   -> build/guest-audio
 scripts/build-dns.sh        # DNS for Network.framework -> build/guest-dns
 scripts/build-location.sh   # Android's location for locationd -> build/guest-location
+scripts/build-hostd.sh      # the host bridges' daemon -> build/guest-hostd
 scripts/build-installer.sh  # the IPA installer      -> build/guest-installer
 scripts/build-apk.sh        # the Android app        -> build/apk/idroid.apk
 ```
@@ -228,6 +229,11 @@ on demand, only where the app carries that daemon. Experimental: not yet tested 
 guest program asks. Nothing of iOS's own camera stack reads them yet; a probe proves the
 path on a device. [docs/camera.md](docs/camera.md) says how, and why the Camera app is
 further off.
+**Host bridges in iOS's userland** run in one daemon, `idroid-hostd` (`guest/hostd`), one
+module a feature. A module and the app (`HostBridge.java`) talk through small one-line files
+in `/private/var/idroid` in the root: the app sees what iOS writes at once (inotify), and the
+daemon picks up what the app writes within a second. The daemon runs, as root, only where
+the app carries it.
 
 **The panel link** (`kernel/hostlink.h`) is how the screen leaves `ikernel`: a TCP socket
 on 127.0.0.1:27042 served by the process that owns the framebuffer (backboardd). Frames
