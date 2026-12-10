@@ -17,6 +17,8 @@
     <!-- iOS's location is this device's (Location), while iOS is on the screen. -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <!-- iOS's microphone is this device's (MicLink), while iOS is on the screen and takes input. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <application
         android:label="iDroid"

@@ -377,6 +377,119 @@ void* audio_main(void* arg) {
   return nullptr;
 }
 
+
+// ---- the microphone ----
+
+constexpr uint32_t kMicControl = 0x434D4449;  // 'IDMC'
+
+// The socket's client (this device's microphone) to `in`, in records, while the guest has
+// said it takes input; the guest's on/off records to the client. Ends when the guest has
+// closed the device.
+void* mic_main(void* arg) {
+  const int in = static_cast<int>(reinterpret_cast<intptr_t>(arg));
+  int ls = -1;
+  if (g_port > 0) {
+    ls = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    int one = 1;
+    setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    sockaddr_in sa{};
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons(static_cast<uint16_t>(g_port + 2));
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (ls < 0 || bind(ls, reinterpret_cast<sockaddr*>(&sa), sizeof sa) != 0 || listen(ls, 1) != 0) {
+      logf("ikernel: mic link: cannot listen on 127.0.0.1:%d: errno %d", g_port + 2, errno);
+      if (ls >= 0) close(ls);
+      ls = -1;
+    } else {
+      logf("ikernel: mic link on 127.0.0.1:%d", g_port + 2);
+    }
+  }
+  bool on = false;
+  int client = -1;
+  std::vector<uint8_t> out;      // control messages the client's socket has not taken yet
+  std::vector<uint8_t> part;     // samples from the client, less than a record
+  std::vector<uint8_t> buf(1 << 16);
+  uint64_t lost = 0;             // records the guest had no room for
+  auto tell = [&] {
+    if (client < 0) return;
+    const uint32_t m[2] = {kMicControl, on ? 1u : 0u};
+    const uint8_t* b = reinterpret_cast<const uint8_t*>(m);
+    out.insert(out.end(), b, b + sizeof m);
+  };
+  auto drop_client = [&] {
+    if (client >= 0) close(client);
+    client = -1;
+    out.clear();
+    part.clear();
+  };
+  while (true) {
+    while (client >= 0 && !out.empty()) {
+      ssize_t w = send(client, out.data(), out.size(), MSG_NOSIGNAL | MSG_DONTWAIT);
+      if (w > 0) {
+        out.erase(out.begin(), out.begin() + w);
+      } else if (w < 0 && errno == EINTR) {
+        continue;
+      } else {
+        if (!(w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))) drop_client();
+        break;
+      }
+    }
+    pollfd fds[3] = {{in, POLLIN, 0},
+                     {ls, POLLIN, 0},
+                     {client, static_cast<short>(POLLIN | (out.empty() ? 0 : POLLOUT)), 0}};
+    if (poll(fds, 3, -1) < 0) {
+      if (errno == EINTR) continue;
+      break;
+    }
+    if (fds[1].revents & POLLIN) {
+      int fd = accept4(ls, nullptr, nullptr, SOCK_CLOEXEC);
+      if (fd >= 0) {  // the newcomer is the client
+        drop_client();
+        int one = 1;
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+        client = fd;
+        tell();
+        continue;  // its fds[2] is not this client's
+      }
+    }
+    if (fds[2].revents & (POLLIN | POLLHUP | POLLERR)) {
+      ssize_t r = recv(client, buf.data(), buf.size(), MSG_DONTWAIT);
+      if (r == 0 || (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
+        drop_client();
+      } else if (r > 0 && on) {
+        part.insert(part.end(), buf.data(), buf.data() + r);
+        size_t done = 0;
+        for (; part.size() - done >= kMicRecordBytes; done += kMicRecordBytes) {
+          if (send(in, part.data() + done, kMicRecordBytes, MSG_NOSIGNAL | MSG_DONTWAIT) < 0 &&
+              (errno == EAGAIN || errno == EWOULDBLOCK) && (lost++ & 1023) == 0)
+            logf("ikernel: mic: the guest does not keep up (%llu records lost)", static_cast<unsigned long long>(lost));
+        }
+        part.erase(part.begin(), part.begin() + done);
+      }
+    }
+    if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
+      uint8_t rec[16];
+      ssize_t r = recv(in, rec, sizeof rec, MSG_DONTWAIT);
+      if (r == 0) break;  // closed by the guest
+      if (r < 0) {
+        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) continue;
+        break;
+      }
+      bool now = rec[0] != 0;
+      if (now != on) {
+        on = now;
+        part.clear();
+        logf("ikernel: mic: input %s%s", on ? "on" : "off", client < 0 && on ? " (no client yet)" : "");
+        tell();
+      }
+    }
+  }
+  drop_client();
+  if (ls >= 0) close(ls);
+  close(in);
+  return nullptr;
+}
+
 }  // namespace
 
 int audio_open(bool cloexec) {
@@ -390,6 +503,31 @@ int audio_open(bool cloexec) {
   pthread_attr_init(&attr);
   pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
   int e = create_host_thread(&t, &attr, audio_main, reinterpret_cast<void*>(static_cast<intptr_t>(pair[0])));
+  pthread_attr_destroy(&attr);
+  if (e != 0) {
+    close(pair[0]);
+    close(pair[1]);
+    errno = e;
+    return -1;
+  }
+  return pair[1];
+}
+
+int mic_open(bool cloexec) {
+  int pair[2];
+  if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair) != 0) return -1;
+  fcntl(pair[0], F_SETFL, fcntl(pair[0], F_GETFL) | O_NONBLOCK);
+  fcntl(pair[1], F_SETFL, fcntl(pair[1], F_GETFL) | O_NONBLOCK);
+  // Room for about 200 ms of records on the guest's side: more is late, not kept.
+  int room = static_cast<int>(20 * (kMicRecordBytes + 256));
+  setsockopt(pair[1], SOL_SOCKET, SO_RCVBUF, &room, sizeof room);
+  setsockopt(pair[0], SOL_SOCKET, SO_SNDBUF, &room, sizeof room);
+  if (!cloexec) fcntl(pair[1], F_SETFD, 0);
+  pthread_t t;
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+  int e = create_host_thread(&t, &attr, mic_main, reinterpret_cast<void*>(static_cast<intptr_t>(pair[0])));
   pthread_attr_destroy(&attr);
   if (e != 0) {
     close(pair[0]);
