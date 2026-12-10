@@ -44,7 +44,37 @@ final class Gpu {
 
     /** Whether a boot would draw with the GPU: the package carries the host, and no `no-gpu`. */
     static boolean wanted(Context c, File home) {
-        return new File(c.getApplicationInfo().nativeLibraryDir, HOST).exists() && !new File(home, "no-gpu").exists();
+        return new File(c.getApplicationInfo().nativeLibraryDir, HOST).exists() && !noGpu(c, home);
+    }
+
+    /**
+     * Whether `no-gpu` holds. One GpuWatch wrote ("auto STAMP") belongs to the package that
+     * was installed then: a newer package (perhaps one that builds the pipeline) tries the GPU
+     * again, and the watch can fall back once more. One written by hand always holds.
+     */
+    static boolean noGpu(Context c, File home) {
+        File f = new File(home, "no-gpu");
+        if (!f.exists()) return false;
+        String s = "";
+        try {
+            byte[] b = java.nio.file.Files.readAllBytes(f.toPath());
+            s = new String(b, java.nio.charset.StandardCharsets.US_ASCII).trim();
+        } catch (java.io.IOException e) {
+            return true;
+        }
+        if (!s.startsWith("auto ")) return true;
+        if (s.equals("auto " + installStamp(c))) return true;
+        f.delete();
+        return false;
+    }
+
+    /** The package's install or update time: what an automatic `no-gpu` is tied to. */
+    static long installStamp(Context c) {
+        try {
+            return c.getPackageManager().getPackageInfo(c.getPackageName(), 0).lastUpdateTime;
+        } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+            return 0;
+        }
     }
 
     /**

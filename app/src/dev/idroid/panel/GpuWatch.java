@@ -18,8 +18,9 @@ import java.io.RandomAccessFile;
  * SpringBoard dies with it and launchd starts both again, forever, on the boot screen.
  *
  * This watch reads ikernel's log for that abort, and where it happens boots the same system
- * again on the CPU: the file `no-gpu` is what Gpu.start reads, and it stays, so the next
- * starts draw on the CPU from the first moment (slower, and a system).
+ * again on the CPU: the file `no-gpu` is what Gpu.start reads, and it stays until the
+ * package is updated, so the next starts draw on the CPU from the first moment (slower, and
+ * a system); a new package tries the GPU again (Gpu.noGpu).
  */
 final class GpuWatch implements Runnable {
     private static final String TAG = "iDroid";
@@ -70,8 +71,12 @@ final class GpuWatch implements Runnable {
 
     /** Once: the CPU for this device from now on, and the system booted again on it. */
     private void fallback(File home) {
+        File f = new File(home, "no-gpu");
         try {
-            if (!new File(home, "no-gpu").createNewFile()) return;  // said already
+            if (!f.createNewFile()) return;  // said already
+            try (java.io.FileOutputStream o = new java.io.FileOutputStream(f)) {
+                o.write(("auto " + Gpu.installStamp(app) + "\n").getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            }
         } catch (IOException e) {
             Log.w(TAG, "cannot write no-gpu: staying on the boot screen", e);
             return;
