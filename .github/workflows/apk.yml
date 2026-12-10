@@ -64,7 +64,7 @@ jobs:
 
       - name: ikernel
         run: scripts/build.sh
-      - name: Speaker driver, IPA installer, DNS, location and clipboard bridges (iOS)
+      - name: Speaker driver, IPA installer, DNS, location, clipboard and host bridges (iOS)
         run: |
           scripts/build-audio.sh
           scripts/build-installer.sh
@@ -72,6 +72,7 @@ jobs:
           scripts/build-location.sh
           scripts/build-clipboard.sh
           scripts/build-camprobe.sh
+          scripts/build-hostd.sh
       - name: GPU library, Metal bundle, host
         run: JOBS=$(sysctl -n hw.ncpu) scripts/build-gpu.sh lib bundle host
 
