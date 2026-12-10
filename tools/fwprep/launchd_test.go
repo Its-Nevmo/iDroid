@@ -240,3 +240,40 @@ func TestJobRepruneOldRoot(t *testing.T) {
 		t.Errorf("stamp = %q", b)
 	}
 }
+
+func TestHostdJob(t *testing.T) {
+	root := t.TempDir()
+	cache := filepath.Join(root, "System/Library/xpc/launchd.plist")
+	daemon := filepath.Join(root, "usr/libexec/idroid-hostd")
+	for _, file := range []string{cache, daemon} {
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writePlist(cache, map[string]any{"LaunchDaemons": map[string]any{}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(daemon, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, installed := range []bool{true, true, false, false} {
+		if !installed {
+			os.Remove(daemon)
+		}
+		if err := ensureOwnJobs(root); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(cache)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc map[string]any
+		if _, err := plist.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		job, ok := doc["LaunchDaemons"].(map[string]any)[hostdJobKey]
+		if ok != installed || (installed && !reflect.DeepEqual(job, hostdJob())) {
+			t.Fatalf("installed=%t: hostd job %#v", installed, job)
+		}
+	}
+}

@@ -64,12 +64,13 @@ jobs:
 
       - name: ikernel
         run: scripts/build.sh
-      - name: Speaker driver, IPA installer, DNS and location bridges (iOS)
+      - name: Speaker driver, IPA installer, DNS, location and host bridges (iOS)
         run: |
           scripts/build-audio.sh
           scripts/build-installer.sh
           scripts/build-dns.sh
           scripts/build-location.sh
+          scripts/build-hostd.sh
       - name: GPU library, Metal bundle, host
         run: JOBS=$(sysctl -n hw.ncpu) scripts/build-gpu.sh lib bundle host
 

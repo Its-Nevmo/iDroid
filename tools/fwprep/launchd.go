@@ -414,6 +414,41 @@ const installerJobKey = "/System/Library/LaunchDaemons/dev.idroid.installd.plist
 const dnsJobKey = "/System/Library/LaunchDaemons/dev.idroid.dns.plist"
 const mdnsJobKey = "/System/Library/LaunchDaemons/com.apple.mDNSResponder.plist"
 const locationJobKey = "/System/Library/LaunchDaemons/dev.idroid.location.plist"
+const hostdJobKey = "/System/Library/LaunchDaemons/dev.idroid.hostd.plist"
+
+// hostdJob is the host bridges' daemon (guest/hostd): always running, as root, while the
+// app carries it.
+func hostdJob() map[string]any {
+	return map[string]any{
+		"Label":            "dev.idroid.hostd",
+		"ProgramArguments": []any{"/usr/libexec/idroid-hostd"},
+		"UserName":         "root",
+		"RunAtLoad":        true,
+		"KeepAlive":        true,
+		"ProcessType":      "Background",
+	}
+}
+
+// ensureJob puts `job` at `key` in LaunchDaemons where `binary` is in the root, and takes it
+// out where it is not. Reports whether it changed them.
+func ensureJob(root string, lds map[string]any, key, binary string, job map[string]any) (bool, error) {
+	_, err := os.Stat(filepath.Join(root, binary))
+	if err != nil && !os.IsNotExist(err) {
+		return false, err
+	}
+	if err == nil {
+		if reflect.DeepEqual(lds[key], job) {
+			return false, nil
+		}
+		lds[key] = job
+		return true, nil
+	}
+	if lds[key] == nil {
+		return false, nil
+	}
+	delete(lds, key)
+	return true, nil
+}
 
 // locationd is in launchdDisabledLabels: nothing has a location without the location bridge
 // (guest/location), which brings it back, on demand, where the app carries the bridge.
@@ -579,7 +614,11 @@ func ensureOwnJobs(root string) error {
 	if err != nil {
 		return err
 	}
-	if !changed && !located {
+	hosted, err := ensureJob(root, lds, hostdJobKey, "usr/libexec/idroid-hostd", hostdJob())
+	if err != nil {
+		return err
+	}
+	if !changed && !located && !hosted {
 		return nil
 	}
 	lds[installerJobKey] = want
