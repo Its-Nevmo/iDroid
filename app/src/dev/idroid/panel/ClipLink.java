@@ -107,6 +107,16 @@ final class ClipLink {
         clipboard.setPrimaryClip(ClipData.newPlainText("iOS", text));
     }
 
+    /** Text for iOS's clipboard now, from outside a showing (SendActivity): the bridge takes it as it runs. */
+    static void send(Context c, String text) {
+        File dir = new File(Kernel.home(c), "root/private/var/idroid/clipboard");
+        dir.mkdirs();
+        dir.setReadable(true, false);
+        dir.setWritable(true, false);
+        dir.setExecutable(true, false);
+        write(new File(dir, "to-ios"), System.currentTimeMillis(), text.length() > MAX_TEXT ? text.substring(0, MAX_TEXT) : text);
+    }
+
     /** The text of a file as the bridge writes it; null where none, or its SEQ is seq[0] (then set). */
     private static String read(File f, long[] seq) {
         if (!f.isFile() || f.length() > MAX_TEXT + 64) return null;
