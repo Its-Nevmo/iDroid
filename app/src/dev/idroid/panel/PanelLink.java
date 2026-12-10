@@ -13,7 +13,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 
 /**
  * The client end of ikernel's panel link (kernel/hostlink.h): frames and the panel's power
- * state come in, touches and button changes go out. Reconnects for as long as it runs.
+ * state come in, touches, button changes and the motion sensors go out. Reconnects for as long as it runs.
  */
 final class PanelLink {
     static final int PORT = 27042;
@@ -23,6 +23,8 @@ final class PanelLink {
     private static final int KEY = 0x594B4449;    // 'IDKY'
     private static final int TIME = 0x4D544449;   // 'IDTM'
     private static final int NO_PICTURES = 0x504E4449;  // 'IDNP'
+    private static final int ACCELEROMETER = 0x43414449;  // 'IDAC'
+    private static final int GYRO = 0x59474449;  // 'IDGY'
 
     static final int DOWN = 0, MOVE = 1, UP = 2, CANCEL = 3;
     /** HID consumer page usages of the phone's buttons. */
@@ -79,6 +81,16 @@ final class PanelLink {
 
     void key(int usage, boolean down) {
         send(packet(KEY).putInt(0x0C).putInt(usage).putInt(down ? 1 : 0).putInt(0));
+    }
+
+    /** An accelerometer sample: gravity and motion in g, on iOS's axes (Motion). */
+    void accelerometer(float x, float y, float z) {
+        send(packet(ACCELEROMETER).putFloat(x).putFloat(y).putFloat(z).putInt(0));
+    }
+
+    /** A gyroscope sample: radians a second about iOS's axes (Motion). */
+    void gyro(float x, float y, float z) {
+        send(packet(GYRO).putFloat(x).putFloat(y).putFloat(z).putInt(0));
     }
 
     private static ByteBuffer packet(int magic) {

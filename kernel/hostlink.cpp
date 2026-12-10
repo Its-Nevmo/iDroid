@@ -39,6 +39,8 @@ constexpr uint32_t kTouchMagic = 0x43544449;  // 'IDTC'
 constexpr uint32_t kKeyMagic = 0x594b4449;    // 'IDKY'
 constexpr uint32_t kTimeMagic = 0x4d544449;   // 'IDTM'
 constexpr uint32_t kNoPicturesMagic = 0x504e4449;  // 'IDNP'
+constexpr uint32_t kAccelMagic = 0x43414449;       // 'IDAC'
+constexpr uint32_t kGyroMagic = 0x59474449;        // 'IDGY'
 
 pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 pthread_cond_t g_cond = PTHREAD_COND_INITIALIZER;
@@ -54,6 +56,7 @@ struct PanelClient {
   bool host_shown = true;  // it takes the pictures the GPU's host shows itself too (under g_lock)
 };
 std::atomic<InputSink> g_sink{nullptr};
+std::atomic<MotionSink> g_motion_sink{nullptr};
 std::atomic<bool> g_started{false};
 
 bool write_all(int fd, const void* p, size_t n) {
@@ -101,6 +104,13 @@ void* touch_main(void* arg) {
       in.kind = Input::kKey;
       in.a = w[0] << 16 | (w[1] & 0xffff);
       in.b = w[2];
+    } else if (magic == kAccelMagic || magic == kGyroMagic) {
+      Motion m{magic == kAccelMagic ? Motion::kAccelerometer : Motion::kGyro, 0, 0, 0};
+      memcpy(&m.x, &w[0], 4);
+      memcpy(&m.y, &w[1], 4);
+      memcpy(&m.z, &w[2], 4);
+      if (MotionSink sink = g_motion_sink.load()) sink(m);
+      continue;
     } else if (magic == kNoPicturesMagic) {
       pthread_mutex_lock(&g_lock);
       client->host_shown = w[0] == 0;
@@ -565,6 +575,7 @@ void battery_after_fork(bool child) {
 }
 
 void set_input_sink(InputSink sink) { g_sink.store(sink); }
+void set_motion_sink(MotionSink sink) { g_motion_sink.store(sink); }
 
 void power(bool on) {
   pthread_mutex_lock(&g_lock);

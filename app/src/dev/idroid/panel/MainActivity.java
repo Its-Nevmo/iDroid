@@ -22,6 +22,7 @@ public final class MainActivity extends Activity {
     private AudioLink sound;
     private PanelView panel;
     private HomeReady homeReady;
+    private Motion motion;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -44,6 +45,7 @@ public final class MainActivity extends Activity {
         link = new PanelLink(panel);
         panel.setLink(link);
         homeReady = new HomeReady(this, panel);
+        motion = new Motion(this);
         setContentView(panel);
         if (android.os.Build.VERSION.SDK_INT >= 34) followBackGestures();
         else if (android.os.Build.VERSION.SDK_INT >= 33) takeBack();
@@ -153,12 +155,14 @@ public final class MainActivity extends Activity {
                 panel.setStatus(app.getString(R.string.status_first_boot), app.getString(R.string.status_first_boot_detail));
         }, "boot").start();
         link.start();
+        motion.start(this, link);  // the accelerometer and gyroscope, to iOS
         sound = new AudioLink();
         sound.start();
     }
 
     @Override
     protected void onStop() {
+        motion.stop();
         sound.stop();
         link.stop();
         homeReady.stop();

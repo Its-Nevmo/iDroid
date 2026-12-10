@@ -16,6 +16,14 @@ bool serve(mig::Kobj kind, const mig::Request& rq, mig::ReplySpec& out);
 // the registry (an IOMedia with that BSD name)? Gives its device number.
 bool disk_node(const char* name, bool* raw, uint32_t* rdev);
 
+// --no-motion: no accelerometer, gyroscope or device-orientation service; --no-rotation: no
+// device-orientation service (iOS then keeps its interface portrait).
+extern bool g_motion_enabled;
+extern bool g_rotation_enabled;
+// --no-backlight: the display is not the backlight's service (iOS's brightness slider then
+// snaps back to where it was).
+extern bool g_backlight_enabled;
+
 // iokit_user_client_trap(connect, index, p1..p6): a[0] is the connection's name.
 uint64_t user_client_trap(const uint64_t* a);
 

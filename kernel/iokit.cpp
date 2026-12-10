@@ -8,10 +8,14 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <mutex>
@@ -27,10 +31,17 @@
 #include "ipc.h"
 #include "log.h"
 #include "path.h"
+#include "proc.h"
+#include "shm.h"
 #include "signals.h"
 #include "vm.h"
 
 namespace idroid::iokit {
+
+bool g_motion_enabled = true;    // --no-motion: none of the three services
+bool g_backlight_enabled = true;  // --no-backlight: the display is not the backlight's service
+bool g_rotation_enabled = true;  // --no-rotation: no device-orientation service (the screen stays portrait)
+
 namespace {
 
 // Whether this process has met `key` before: for a diagnostic that says the same thing each
@@ -509,6 +520,348 @@ void add_network_stack() {
   g_nodes.push_back(std::move(n));
 }
 
+// ---- motion: the accelerometer, the gyroscope and the device's orientation ----------------
+// The phone's motion sensors are the Android device's: the app sends samples over the panel
+// link (hostlink 'IDAC', 'IDGY') to the process serving the link, which keeps the last of each
+// in the shared arena, works out which way up the device is held, and wakes the other
+// processes. Every process publishes three IOHIDEventServices (unless --no-motion): an
+// accelerometer, a gyroscope and a device-orientation sensor, as the phone's motion
+// coprocessor has them. A process with a client of one (the HID event system in backboardd,
+// CoreMotion in locationd) runs a thread that turns each new sample into an event in that
+// service's queue (below, with the touch sensor's). The screen does not rotate: as on the
+// phone, the framebuffer stays portrait and iOS draws a landscape interface into it.
+
+
+struct MotionShared {
+  std::atomic<uint32_t> seq;      // bumped on every sample (a futex word)
+  std::atomic<uint32_t> version;  // a sequence lock: odd while the writer is in the middle
+  float accel[3], gyro[3];        // the last of each: g, radians a second (hostlink.h's axes)
+  uint32_t accel_count, gyro_count;  // samples so far
+  uint32_t orientation;           // kOrient*: which way up, as last decided
+};
+
+// Which way up the device is (CoreMotion's CMDeviceOrientation, which the HID usages
+// 0x64..0x6A of the Apple vendor motion page 0xFF0C follow, ambiguous first).
+enum : uint32_t {
+  kOrientUnknown, kOrientPortrait, kOrientUpsideDown, kOrientLandscapeLeft, kOrientLandscapeRight,
+  kOrientFaceUp, kOrientFaceDown
+};
+
+MotionShared* motion_shared() {
+  static MotionShared* m = static_cast<MotionShared*>(proc::shared_slot("motion", sizeof(MotionShared)));
+  return m;
+}
+
+// The orientation the gravity in `a` (g) points to, or kOrientUnknown where it is too close to
+// call: lying flat takes 50 degrees from the vertical, standing takes 10 degrees past the
+// diagonal, so a device held near either boundary does not flip back and forth.
+uint32_t orientation_of(const float a[3]) {
+  const float x = a[0], y = a[1], z = a[2];
+  const float n = sqrtf(x * x + y * y + z * z);
+  if (n < 0.5f || n > 1.5f) return kOrientUnknown;  // moving hard: gravity is not what it reads
+  if (z < -0.77f * n) return kOrientFaceUp;          // the glass faces up: gravity reads -1 on z
+  if (z > 0.77f * n) return kOrientFaceDown;
+  const float ax = fabsf(x), ay = fabsf(y);
+  constexpr float kMargin = 1.42f;                   // tan(45 + 10 degrees)
+  if (ay > ax * kMargin) return y < 0 ? kOrientPortrait : kOrientUpsideDown;
+  if (ax > ay * kMargin) return x < 0 ? kOrientLandscapeLeft : kOrientLandscapeRight;
+  return kOrientUnknown;
+}
+
+// The serving process: a sample from the app. The orientation changes once the same new one
+// has been read for kSettle samples in a row (about a fifth of a second).
+void motion_from_host(const hostlink::Motion& in) {
+  MotionShared* m = motion_shared();
+  if (!m || !g_motion_enabled) return;
+  static uint32_t candidate = kOrientUnknown, run = 0;
+  constexpr uint32_t kSettle = 10;
+  uint32_t orientation = m->orientation;
+  if (in.kind == hostlink::Motion::kAccelerometer) {
+    const float a[3] = {in.x, in.y, in.z};
+    const uint32_t o = orientation_of(a);
+    if (o != kOrientUnknown && o != orientation) {
+      run = o == candidate ? run + 1 : 1;
+      candidate = o;
+      if (run >= kSettle) {
+        orientation = o;
+        ILOG(kLoad, "motion: orientation %u (gravity %.2f %.2f %.2f)", o, in.x, in.y, in.z);
+      }
+    } else {
+      run = 0;
+    }
+  }
+  m->version.fetch_add(1, std::memory_order_acq_rel);
+  if (in.kind == hostlink::Motion::kAccelerometer) {
+    m->accel[0] = in.x, m->accel[1] = in.y, m->accel[2] = in.z;
+    ++m->accel_count;
+  } else {
+    m->gyro[0] = in.x, m->gyro[1] = in.y, m->gyro[2] = in.z;
+    ++m->gyro_count;
+  }
+  m->orientation = orientation;
+  m->version.fetch_add(1, std::memory_order_acq_rel);
+  shm::wake_all(&m->seq);
+}
+
+// A consistent copy of the shared state.
+bool motion_read(MotionShared* out) {
+  MotionShared* m = motion_shared();
+  if (!m) return false;
+  for (int tries = 0; tries < 1000; ++tries) {
+    const uint32_t v = m->version.load(std::memory_order_acquire);
+    if (v & 1) continue;
+    memcpy(out->accel, m->accel, sizeof out->accel);
+    memcpy(out->gyro, m->gyro, sizeof out->gyro);
+    out->accel_count = m->accel_count;
+    out->gyro_count = m->gyro_count;
+    out->orientation = m->orientation;
+    std::atomic_thread_fence(std::memory_order_acquire);
+    if (m->version.load(std::memory_order_relaxed) == v) return true;
+  }
+  return false;
+}
+
+// HID usages of the motion services (IOHIDFamily's AppleHIDUsageTables.h and the HID sensor
+// page): the Apple vendor page's accelerometer and gyroscope, as the motion coprocessor's
+// driver (AppleSPUHIDDriver) reports them, and the sensor page's device orientation.
+constexpr uint32_t kUsagePageAppleVendor = 0xFF00, kUsageAccelerometer = 3, kUsageGyro = 9;
+constexpr uint32_t kUsagePageSensor = 0x20, kUsageSensorAccel3D = 0x73, kUsageSensorGyro3D = 0x76,
+                   kUsageSensorDeviceOrientation = 0x8A;
+// The Apple vendor motion page (AppleHIDUsageTables.h) and its first usage; the device
+// orientations are its usages 0x64..0x6A (CoreMotion's CMDeviceOrientation, ambiguous first).
+constexpr uint32_t kUsagePageAppleVendorMotion = 0xFF0C, kUsageAppleVendorMotion = 0x01;
+constexpr uint32_t kUsageDeviceOrientationFirst = 0x64;
+constexpr uint32_t kHidEventOrientation = 10, kHidEventAccelerometer = 13, kHidEventGyro = 20;  // IOHIDEventType
+
+bool g_motion_watching = false;  // this process runs the thread that feeds its motion services
+
+Value motion_number(uint64_t v) {
+  Value n;
+  n.t = Value::kNumber;
+  n.num = v;
+  n.bits = 64;
+  return n;
+}
+
+// The motion services, beside the touch sensor and the buttons the registry has (fwprep).
+void add_motion() {
+  if (!g_motion_enabled) return;
+  int platform = -1;
+  uint64_t top = 0;
+  for (size_t i = 0; i < g_nodes.size(); ++i) {
+    if (platform < 0 && g_nodes[i].cls == "AppleARMPE") platform = static_cast<int>(i);
+    if (g_nodes[i].id > top) top = g_nodes[i].id;
+  }
+  if (platform < 0) platform = 0;
+  auto str = [](const char* s) {
+    Value v;
+    v.t = Value::kString;
+    v.s = s;
+    return v;
+  };
+  auto boolean = [](bool b) {
+    Value v;
+    v.t = Value::kBool;
+    v.b = b;
+    return v;
+  };
+  auto pairs = [](std::initializer_list<std::pair<uint32_t, uint32_t>> list) {
+    Value a;
+    a.t = Value::kArray;
+    for (auto [page, usage] : list) {
+      Value d;
+      d.t = Value::kDict;
+      d.dict = {{"DeviceUsagePage", motion_number(page)}, {"DeviceUsage", motion_number(usage)}};
+      a.arr.push_back(d);
+    }
+    return a;
+  };
+  struct Spec {
+    const char* name;
+    const char* product;
+    uint32_t page, usage;
+    Value usages;
+    uint32_t event_type;  // IOHIDEventType: what its queue carries
+  };
+  const Spec specs[] = {
+      {"accel", "Accelerometer", kUsagePageAppleVendor, kUsageAccelerometer,
+       pairs({{kUsagePageAppleVendor, kUsageAccelerometer}, {kUsagePageSensor, kUsageSensorAccel3D}}),
+       kHidEventAccelerometer},
+      {"gyro", "Gyro", kUsagePageAppleVendor, kUsageGyro,
+       pairs({{kUsagePageAppleVendor, kUsageGyro}, {kUsagePageSensor, kUsageSensorGyro3D}}), kHidEventGyro},
+      // Also under the Apple vendor motion page, where the device-orientation usages are: a
+      // client that looks for the motion coprocessor's orientation by that page finds it too.
+      {"orientation", "Device Orientation", kUsagePageSensor, kUsageSensorDeviceOrientation,
+       pairs({{kUsagePageSensor, kUsageSensorDeviceOrientation}, {kUsagePageAppleVendorMotion, kUsageAppleVendorMotion}}),
+       kHidEventOrientation},
+  };
+  // The properties IOHIDEventDriver gives a service with device-orientation elements: the
+  // elements, under "DeviceOrientation", one input per CoreMotion usage.
+  Value orientation_elements;
+  orientation_elements.t = Value::kArray;
+  for (uint32_t u = 0; u <= kOrientFaceDown; ++u) {
+    Value e;
+    e.t = Value::kDict;
+    e.dict = {{"ElementCookie", motion_number(1 + u)},
+              {"Type", motion_number(1)},  // kIOHIDElementTypeInput_Misc
+              {"UsagePage", motion_number(kUsagePageAppleVendorMotion)},
+              {"Usage", motion_number(kUsageDeviceOrientationFirst + u)},
+              {"Min", motion_number(0)},
+              {"Max", motion_number(1)},
+              {"ReportSize", motion_number(1)},
+              {"ReportCount", motion_number(1)}};
+    orientation_elements.arr.push_back(e);
+  }
+  Value orientation_props;
+  orientation_props.t = Value::kDict;
+  orientation_props.dict = {{"Elements", orientation_elements}};
+  for (const Spec& s : specs) {
+    if (s.page == kUsagePageSensor && !g_rotation_enabled) continue;
+    Node n;
+    n.name = s.name;
+    n.cls = "IOHIDEventDriver";
+    n.chain = {"IOHIDEventDriver", "IOHIDEventService", "IOService", "IORegistryEntry", "OSObject"};
+    n.id = ++top;
+    n.planes = 1;
+    n.props.t = Value::kDict;
+    n.props.dict = {{"IOClass", str("IOHIDEventDriver")},
+                    {"IOProviderClass", str("IOHIDInterface")},
+                    {"IOUserClientClass", str("IOHIDEventServiceUserClient")},
+                    {"HIDServiceSupport", boolean(true)},
+                    {"Built-In", boolean(true)},
+                    {"Transport", str("SPU")},
+                    {"Product", str(s.product)},
+                    {"Manufacturer", str("Apple Inc.")},
+                    {"VendorID", motion_number(0x05AC)},
+                    {"ProductID", motion_number(0)},
+                    {"LocationID", motion_number(0)},
+                    {"PrimaryUsagePage", motion_number(s.page)},
+                    {"PrimaryUsage", motion_number(s.usage)},
+                    {"DeviceUsagePairs", s.usages},
+                    {"ReportInterval", motion_number(20000)},  // us: the app's rate
+                    // As IOHIDEventDriver publishes it: the event types the service sends.
+                    {"SupportedHIDEventMask", motion_number(1ull << s.event_type)}};
+    if (s.event_type == kHidEventOrientation) n.props.dict.push_back({"DeviceOrientation", orientation_props});
+    n.parent = platform;
+    g_nodes[platform].children.push_back(static_cast<int>(g_nodes.size()));
+    g_nodes.push_back(std::move(n));
+  }
+}
+
+// ---- the display's backlight ----------------------------------------------------------
+// CoreBrightness finds the panel's backlight as the service whose "backlight-control" is
+// true (IOServiceFirstMatch on IOPropertyMatch), reads its IODisplayParameters and sets them
+// as the brightness slider moves. With none, the slider snapped back to where it was. The
+// framebuffer shim is that service here: it takes what a client sets and gives it back to
+// every process (the shared slot "backlight"), so iOS's brightness stays where it was put.
+// Nothing reaches the host's panel from here: hostd's brightness module reads iOS's level and
+// the app sets its window's brightness to it.
+bool parse_matching(const std::string& s, Value* m);
+std::string describe(const Value& m);
+
+int g_backlight = -1;  // the framebuffer shim's node
+constexpr uint32_t kBacklightMax = 65536;
+
+struct BacklightShared {
+  std::atomic<uint32_t> version;  // a sequence lock: odd while the writer is in the middle
+  uint32_t size;                   // bytes of `props`: the set properties, serialized
+  uint8_t props[4088];
+};
+
+BacklightShared* backlight_shared() {
+  static BacklightShared* b = static_cast<BacklightShared*>(proc::shared_slot("backlight", sizeof(BacklightShared)));
+  return b;
+}
+
+Value backlight_number(uint64_t v) {
+  Value n;
+  n.t = Value::kNumber;
+  n.num = v;
+  n.bits = 32;
+  return n;
+}
+
+void add_backlight() {
+  if (!g_backlight_enabled) return;
+  for (size_t i = 0; i < g_nodes.size() && g_backlight < 0; ++i)
+    if (g_nodes[i].cls == "IOMobileFramebufferShim") g_backlight = static_cast<int>(i);
+  if (g_backlight < 0) return;
+  Value yes;
+  yes.t = Value::kBool;
+  yes.b = true;
+  Value brightness;
+  brightness.t = Value::kDict;
+  brightness.dict = {{"min", backlight_number(0)}, {"max", backlight_number(kBacklightMax)},
+                     {"value", backlight_number(kBacklightMax / 2)}};
+  Value params;
+  params.t = Value::kDict;
+  params.dict = {{"brightness", brightness}};
+  auto& d = g_nodes[g_backlight].props.dict;
+  d.push_back({"backlight-control", yes});
+  d.push_back({"IODisplayParameters", params});
+}
+
+// Top-level keys of `from` into `into`, replacing those it has.
+void merge_props(Value& into, const Value& from) {
+  if (into.t != Value::kDict || from.t != Value::kDict) return;
+  for (const auto& kv : from.dict) {
+    bool done = false;
+    for (auto& have : into.dict)
+      if (have.first == kv.first) {
+        if (have.second.t == Value::kDict && kv.second.t == Value::kDict) merge_props(have.second, kv.second);
+        else have.second = kv.second;
+        done = true;
+        break;
+      }
+    if (!done) into.dict.push_back(kv);
+  }
+}
+
+// What clients have set, over the registry's own properties.
+void read_backlight(Value& props) {
+  BacklightShared* b = backlight_shared();
+  if (!b) return;
+  std::vector<uint8_t> bytes;
+  for (int tries = 0; tries < 1000; ++tries) {
+    const uint32_t v = b->version.load(std::memory_order_acquire);
+    if (v & 1) continue;
+    const uint32_t n = b->size <= sizeof b->props ? b->size : 0;
+    bytes.assign(b->props, b->props + n);
+    std::atomic_thread_fence(std::memory_order_acquire);
+    if (b->version.load(std::memory_order_relaxed) == v) break;
+    bytes.clear();
+  }
+  if (bytes.empty()) return;
+  Value set;
+  if (!BinParser(bytes.data(), bytes.size()).parse(&set)) return;
+  merge_props(props, set);
+}
+
+// A client sets properties of the backlight: `bytes` as it sent them (XML or binary).
+void set_backlight(const std::string& bytes) {
+  Value in;
+  if (!parse_matching(bytes, &in) || in.t != Value::kDict) {
+    ILOG(kLoad, "backlight: properties set that do not parse (%zu bytes)", bytes.size());
+    return;
+  }
+  if (log_on(Log::kLoad)) ILOG(kLoad, "backlight: a client sets %s", describe(in).c_str());
+  BacklightShared* b = backlight_shared();
+  if (!b) return;
+  Value all;
+  all.t = Value::kDict;
+  read_backlight(all);
+  merge_props(all, in);
+  std::vector<uint8_t> out = serialize(all);
+  if (out.size() > sizeof b->props) {
+    ILOG(kLoad, "backlight: %zu bytes of properties: not kept", out.size());
+    return;
+  }
+  b->version.fetch_add(1, std::memory_order_acq_rel);
+  memcpy(b->props, out.data(), out.size());
+  b->size = static_cast<uint32_t>(out.size());
+  b->version.fetch_add(1, std::memory_order_acq_rel);
+}
+
 void load() {
   if (g_loaded) return;
   g_loaded = true;
@@ -535,6 +888,9 @@ void load() {
   for (size_t i = 0; i < g_nodes.size() && g_battery < 0; ++i)
     if (conforms(g_nodes[i], "IOPMPowerSource")) g_battery = static_cast<int>(i);
   add_network_stack();
+  add_motion();
+  add_backlight();
+  hostlink::set_motion_sink(motion_from_host);
   ILOG(kLoad, "IOKit registry: %zu nodes", g_nodes.size());
 }
 
@@ -594,9 +950,10 @@ void read_battery(Value& props) {
 
 const Value& node_properties(int node, Value& snapshot) {
   const Value& props = g_nodes[node].props;
-  if (node != g_battery) return props;
+  if (node != g_battery && node != g_backlight) return props;
   snapshot = props;
-  read_battery(snapshot);
+  if (node == g_battery) read_battery(snapshot);
+  else read_backlight(snapshot);
   return snapshot;
 }
 
@@ -1110,6 +1467,8 @@ void reset_after_fork() {
   new (&g_swaps_changed) std::condition_variable();
   g_swaps.clear();
   g_swaps_pid = 0;
+  // Nor is the thread that feeds the motion services.
+  g_motion_watching = false;
 }
 
 namespace {
@@ -1136,6 +1495,7 @@ constexpr uint32_t kUsagePageConsumer = 0x0C, kUsagePageDigitizer = 0x0D;
 struct HidService {
   int node = -1;
   uint32_t usage_page = 0;       // PrimaryUsagePage: which of the host's events it reports
+  uint32_t usage = 0;            // PrimaryUsage
   uint32_t* queue = nullptr;     // mapped in the guest (this process is its only client)
   uint32_t notify_port = 0;      // the client's receive right, by name
 };
@@ -1150,6 +1510,7 @@ HidService* hid_service(int node) {
   HidService h;
   h.node = node;
   if (const Value* v = g_nodes[node].props.get("PrimaryUsagePage")) h.usage_page = static_cast<uint32_t>(v->num);
+  if (const Value* v = g_nodes[node].props.get("PrimaryUsage")) h.usage = static_cast<uint32_t>(v->num);
   g_hid.push_back(h);
   return &g_hid.back();
 }
@@ -1158,6 +1519,25 @@ HidService* hid_service_for_page(uint32_t page) {
   for (auto& h : g_hid)
     if (h.usage_page == page) return &h;
   return nullptr;
+}
+
+HidService* hid_service_for_usage(uint32_t page, uint32_t usage) {
+  for (auto& h : g_hid)
+    if (h.usage_page == page && h.usage == usage) return &h;
+  return nullptr;
+}
+
+// A motion service: one the host's touches and buttons do not go to, and whose client does
+// not serve the panel link (backboardd's digitizer client does).
+bool is_motion_usage(uint32_t page, uint32_t usage) {
+  return (page == kUsagePageAppleVendor && (usage == kUsageAccelerometer || usage == kUsageGyro)) ||
+         (page == kUsagePageSensor && usage == kUsageSensorDeviceOrientation);
+}
+
+bool is_motion_node(int node) {
+  const Value* p = g_nodes[node].props.get("PrimaryUsagePage");
+  const Value* u = g_nodes[node].props.get("PrimaryUsage");
+  return p && u && is_motion_usage(static_cast<uint32_t>(p->num), static_cast<uint32_t>(u->num));
 }
 
 uint64_t mach_time_now() {
@@ -1368,6 +1748,135 @@ void key_from_host(HidService& d, uint32_t usage_page, uint32_t usage, bool down
   q.e.down = down;
   q.e.press_count = 1;
   hid_enqueue(d, &q, sizeof q);
+}
+
+// ---- the motion services' events ----
+// IOHIDMotionEventData (an accelerometer or gyro event) and IOHIDOrientationEventData, with
+// IOHIDFamily's fixed-point values as doubles, as the digitizer's are in this firmware
+// (tests/guest/motionblob.c prints the firmware's own bytes for these, to check against).
+struct HidMotionEventData {  // 56 bytes
+  uint32_t size, type, options;
+  uint8_t depth, reserved[3];
+  double x, y, z;
+  uint32_t motion_type, motion_sub_type, sequence, pad;
+};
+static_assert(sizeof(HidMotionEventData) == 56);
+
+struct HidOrientationEventData {  // 56 bytes
+  uint32_t size, type, options;
+  uint8_t depth, reserved[3];
+  union {
+    double xyzw[4];         // polar, tilt, quaternion
+    uint32_t device_usage;  // a device orientation: a usage of the Apple vendor motion page
+  } orientation;
+  uint32_t orientation_type, pad;
+};
+static_assert(sizeof(HidOrientationEventData) == 56);
+
+constexpr uint32_t kHidOrientationTypeCMUsage = 3;  // IOHIDOrientationType: polar, quaternion, tilt, CM usage
+
+uint32_t g_motion_sequence = 0;
+
+// Lock held.
+void motion_event(HidService& d, uint32_t type, const float v[3]) {
+  struct {
+    HidEventHeader h;
+    HidMotionEventData e;
+  } __attribute__((packed)) q{};
+  q.h.timestamp = mach_time_of(0);
+  q.h.sender = g_nodes[d.node].id;
+  q.h.options = kHidOptAbsolute;
+  q.h.event_count = 1;
+  q.e.size = sizeof q.e;
+  q.e.type = type;
+  q.e.options = kHidOptAbsolute;
+  q.e.x = v[0];
+  q.e.y = v[1];
+  q.e.z = v[2];
+  q.e.sequence = ++g_motion_sequence;
+  hid_enqueue(d, &q, sizeof q);
+}
+
+// Lock held.
+void orientation_event(HidService& d, uint32_t orientation) {
+  struct {
+    HidEventHeader h;
+    HidOrientationEventData e;
+  } __attribute__((packed)) q{};
+  q.h.timestamp = mach_time_of(0);
+  q.h.sender = g_nodes[d.node].id;
+  q.h.options = kHidOptAbsolute;
+  q.h.event_count = 1;
+  q.e.size = sizeof q.e;
+  q.e.type = kHidEventOrientation;
+  q.e.options = kHidOptAbsolute;
+  q.e.orientation.device_usage = kUsageDeviceOrientationFirst + orientation;
+  q.e.orientation_type = kHidOrientationTypeCMUsage;
+  hid_enqueue(d, &q, sizeof q);
+}
+
+// The thread of a process with a client of a motion service: each new sample to the services
+// it is for, the orientation when it changes (and first, as it is).
+void* motion_watch_main(void*) {
+  MotionShared* m = motion_shared();
+  if (!m) return nullptr;
+  uint32_t seen = m->seq.load();
+  uint32_t accel_seen = 0, gyro_seen = 0, orientation_sent = ~0u;
+  bool said = false, said_no_queue = false, said_no_service = false;
+  while (true) {
+    MotionShared now;
+    if (motion_read(&now)) {
+      std::lock_guard<std::mutex> hold(g_hid_lock);
+      if (now.accel_count != accel_seen) {
+        accel_seen = now.accel_count;
+        if (HidService* d = hid_service_for_usage(kUsagePageAppleVendor, kUsageAccelerometer))
+          motion_event(*d, kHidEventAccelerometer, now.accel);
+      }
+      if (now.gyro_count != gyro_seen) {
+        gyro_seen = now.gyro_count;
+        if (HidService* d = hid_service_for_usage(kUsagePageAppleVendor, kUsageGyro))
+          motion_event(*d, kHidEventGyro, now.gyro);
+      }
+      if (now.orientation != orientation_sent && now.orientation != kOrientUnknown) {
+        if (HidService* d = hid_service_for_usage(kUsagePageSensor, kUsageSensorDeviceOrientation)) {
+          if (d->queue) {
+            orientation_sent = now.orientation;
+            orientation_event(*d, now.orientation);
+            ILOG(kLoad, "motion: orientation %u sent (usage %#x) to pid %d", now.orientation,
+                 kUsageDeviceOrientationFirst + now.orientation, static_cast<int>(getpid()));
+          } else if (!said_no_queue) {
+            said_no_queue = true;
+            ILOG(kLoad, "motion: orientation %u: the service has no queue mapped in pid %d", now.orientation,
+                 static_cast<int>(getpid()));
+          }
+        } else if (!said_no_service) {
+          said_no_service = true;
+          ILOG(kLoad, "motion: orientation %u: no orientation service in pid %d", now.orientation,
+               static_cast<int>(getpid()));
+        }
+      }
+      if (!said && (now.accel_count || now.gyro_count)) {
+        said = true;
+        ILOG(kLoad, "motion: samples arriving (accelerometer %u, gyro %u)", now.accel_count, now.gyro_count);
+      }
+    }
+    // Woken by the next sample; once a second regardless, for a service mapped meanwhile.
+    shm::wait(&m->seq, seen, 1000000000ll);
+    seen = m->seq.load();
+  }
+  return nullptr;
+}
+
+// A motion service's queue is mapped in this process: feed it.
+void motion_watch() {
+  if (g_motion_watching) return;
+  g_motion_watching = true;
+  pthread_t t;
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+  create_host_thread(&t, &attr, motion_watch_main, nullptr);
+  pthread_attr_destroy(&attr);
 }
 
 void input_from_host(const hostlink::Input& in) {
@@ -1716,6 +2225,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
       if (!need_node()) return true;
       Value all = g_nodes[node].props;
       if (node == g_battery) read_battery(all);
+      if (node == g_backlight) read_backlight(all);
       if (all.t != Value::kDict) all.t = Value::kDict;
       std::vector<uint8_t> bytes;
       if (rq.id == 2811) {
@@ -1762,6 +2272,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         h->queue = reinterpret_cast<uint32_t*>(addr);
         h->queue[0] = kHidQueueSize;
       }
+      if (is_motion_node(h->node)) motion_watch();
       out.u64(reinterpret_cast<uint64_t>(h->queue));
       out.u64(kHidQueueBytes);
       return true;
@@ -1781,7 +2292,18 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
       if (rq.id == 2816 && kind == Kobj::kIoConnect && rq.kobj_data < g_conns.size() &&
           conforms(g_nodes[g_conns[rq.kobj_data].node], gpu::kServiceClass))
         gpu::close(g_conns[rq.kobj_data].type);
-      if (rq.id == 2828 || rq.id == 2821) out.u32(0);  // result
+      if (rq.id == 2828 || rq.id == 2821) {
+        // A motion sensor's clients set its properties (ReportInterval and the like): noted, to
+        // see who they are; the samples come at the app's rate whatever they ask.
+        const int target = kind == Kobj::kIoConnect && rq.kobj_data < g_conns.size() ? g_conns[rq.kobj_data].node : node;
+        if (target >= 0 && static_cast<size_t>(target) < g_nodes.size() && is_motion_node(target))
+          ILOG(kLoad, "motion: %s: a client sets its properties", g_nodes[target].name.c_str());
+        // The backlight's: kept, and read back by every process (brightness slider).
+        if (target >= 0 && target == g_backlight && rq.ool_addr && rq.ool_size && rq.ool_size <= 65536 &&
+            vm::range_in_guest(rq.ool_addr, rq.ool_size))
+          set_backlight(std::string(reinterpret_cast<const char*>(rq.ool_addr), rq.ool_size));
+        out.u32(0);  // result
+      }
       return true;
     case 2831:  // io_service_get_busy_state
       out.u32(0);
@@ -1812,8 +2334,14 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         if (type != kHidEventServiceClientType) { out.ret = kIOReturnUnsupported; return true; }
         std::lock_guard<std::mutex> hold(g_hid_lock);
         hid_service(node);
-        hostlink::set_input_sink(input_from_host);
-        hostlink::start();
+        if (is_motion_node(node)) {
+          // Its events come from the shared state, not the panel link: whoever serves the link
+          // is the touch sensor's client.
+          ILOG(kLoad, "motion: %s opened", g_nodes[node].name.c_str());
+        } else {
+          hostlink::set_input_sink(input_from_host);
+          hostlink::start();
+        }
       }
       out.ports.push_back(ipc::kobject_port(Kobj::kIoConnect, g_conns.size() - 1));
       out.u32(0);  // result

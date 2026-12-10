@@ -26,6 +26,9 @@ struct Request {
   uint32_t data_size = 0;
   uint32_t nports = 0;
   uint32_t ports[8] = {};
+  // The first out-of-line memory descriptor's address (in the sender's space) and size.
+  uint64_t ool_addr = 0;
+  uint32_t ool_size = 0;
 };
 
 // Locates the inline data and the port descriptors of a request.

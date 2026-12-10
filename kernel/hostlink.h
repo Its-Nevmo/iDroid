@@ -23,6 +23,12 @@
 //   which pictures it takes: u32 'IDNP', u32 1, then zeros: none that the GPU's host shows
 //     itself (the display link, kernel/display_link.h), which the app that shows those has
 //     no use for. With u32 0, every picture again.
+//   the accelerometer: u32 'IDAC', f32 x, f32 y, f32 z, u32 0: acceleration in g on the
+//     device's axes as iOS has them (x to the right of the portrait screen, y to its top, z
+//     out of the glass; at rest, gravity reads -1 on the axis that points up);
+//   the gyroscope: u32 'IDGY', f32 x, f32 y, f32 z, u32 0: rotation rate in radians a second
+//     about the same axes (counterclockwise looking down the axis is positive).
+//     Both come about fifty times a second while the client's sensors run.
 // All little-endian. The process whose framebuffer or digitizer client comes first
 // (backboardd) serves the socket.
 //
@@ -60,9 +66,19 @@ struct Input {
 };
 using InputSink = void (*)(const Input&);
 
-// Starts serving (once per process). Input goes to the sink, on the link's thread.
+// A sample of the device's motion sensors, as the client sends it (kernel/iokit.cpp keeps the
+// last of each for every process's motion services).
+struct Motion {
+  enum Kind : uint32_t { kAccelerometer, kGyro } kind;
+  float x, y, z;  // g, or radians a second
+};
+using MotionSink = void (*)(const Motion&);
+
+// Starts serving (once per process). Input goes to the sink, on the link's thread; so do
+// motion samples.
 void start();
 void set_input_sink(InputSink sink);
+void set_motion_sink(MotionSink sink);
 
 // Serves the battery link from the first process, which lives as long as the system: the
 // gauge has its first reading before the processes that read it start. Readings go to

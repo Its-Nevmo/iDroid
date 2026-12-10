@@ -200,7 +200,7 @@ int linux_signal_to_darwin(int sig) {
 }
 
 namespace {
-const char* const kSlotNames[8] = {"personas", "fileports"};
+const char* const kSlotNames[8] = {"personas", "fileports", "motion", "backlight"};
 }
 
 void* shared_slot(const char* name, size_t size) {
@@ -218,6 +218,8 @@ void init_first(int32_t pid) {
   g->next_pid = pid + 1;
   shared_slot("personas", 32 * 1024);
   shared_slot("fileports", 64 * 1024);
+  shared_slot("motion", 4096);     // kernel/iokit.cpp
+  shared_slot("backlight", 4096);  // kernel/iokit.cpp
   Proc& p = g->procs[0];
   p.used = true;
   p.pid = pid;
