@@ -52,7 +52,13 @@ static void say(NSString* what) { fprintf(stderr, "idroid-camshim: %s\n", what.U
 // +alloc alone (no initializer runs) and answer what apps ask of a camera.
 @interface IDroidCaptureDevice : AVCaptureDevice
 @property(nonatomic) AVCaptureDevicePosition idroidPosition;
+@property(atomic) CGFloat idroidZoom;
+@property(atomic) CGPoint idroidFocusPoint, idroidExposurePoint;
+@property(atomic) AVCaptureFocusMode idroidFocusMode;
 @end
+
+static void send_lens(IDroidCaptureDevice* device);
+static const CGFloat kMaxZoom = 10;
 
 @implementation IDroidCaptureDevice
 - (NSString*)uniqueID {
@@ -72,20 +78,43 @@ static void say(NSString* what) { fprintf(stderr, "idroid-camshim: %s\n", what.U
 - (BOOL)lockForConfiguration:(NSError**)error { return YES; }
 - (void)unlockForConfiguration { }
 - (BOOL)supportsAVCaptureSessionPreset:(AVCaptureSessionPreset)preset { return YES; }
-- (BOOL)isFocusModeSupported:(AVCaptureFocusMode)mode { return mode == AVCaptureFocusModeContinuousAutoFocus; }
+- (BOOL)isFocusModeSupported:(AVCaptureFocusMode)mode { return YES; }  // locked, auto, continuous
+- (BOOL)isFocusPointOfInterestSupported { return YES; }
+- (BOOL)isExposurePointOfInterestSupported { return YES; }
+- (CGPoint)focusPointOfInterest { return self.idroidFocusPoint; }
+- (CGPoint)exposurePointOfInterest { return self.idroidExposurePoint; }
+- (void)setFocusPointOfInterest:(CGPoint)p {
+  self.idroidFocusPoint = p;
+  send_lens(self);
+}
+- (void)setExposurePointOfInterest:(CGPoint)p { self.idroidExposurePoint = p; }
+- (BOOL)isAdjustingFocus { return NO; }
+- (BOOL)isSmoothAutoFocusSupported { return NO; }
+- (BOOL)isAutoFocusRangeRestrictionSupported { return NO; }
 - (BOOL)isExposureModeSupported:(AVCaptureExposureMode)mode { return mode == AVCaptureExposureModeContinuousAutoExposure; }
 - (BOOL)isWhiteBalanceModeSupported:(AVCaptureWhiteBalanceMode)mode {
   return mode == AVCaptureWhiteBalanceModeContinuousAutoWhiteBalance;
 }
-- (AVCaptureFocusMode)focusMode { return AVCaptureFocusModeContinuousAutoFocus; }
+- (AVCaptureFocusMode)focusMode { return self.idroidFocusMode; }
 - (AVCaptureExposureMode)exposureMode { return AVCaptureExposureModeContinuousAutoExposure; }
 - (AVCaptureWhiteBalanceMode)whiteBalanceMode { return AVCaptureWhiteBalanceModeContinuousAutoWhiteBalance; }
-- (void)setFocusMode:(AVCaptureFocusMode)mode { }
+- (void)setFocusMode:(AVCaptureFocusMode)mode {
+  self.idroidFocusMode = mode;
+  send_lens(self);
+}
 - (void)setExposureMode:(AVCaptureExposureMode)mode { }
 - (void)setWhiteBalanceMode:(AVCaptureWhiteBalanceMode)mode { }
 - (NSArray*)formats { return @[]; }
-- (CGFloat)videoZoomFactor { return 1; }
-- (void)setVideoZoomFactor:(CGFloat)factor { }
+- (CGFloat)videoZoomFactor { return self.idroidZoom < 1 ? 1 : self.idroidZoom; }
+- (void)setVideoZoomFactor:(CGFloat)factor {
+  self.idroidZoom = factor < 1 ? 1 : factor > kMaxZoom ? kMaxZoom : factor;
+  send_lens(self);
+}
+- (CGFloat)minAvailableVideoZoomFactor { return 1; }
+- (CGFloat)maxAvailableVideoZoomFactor { return kMaxZoom; }
+- (void)rampToVideoZoomFactor:(CGFloat)factor withRate:(float)rate { self.videoZoomFactor = factor; }
+- (void)cancelVideoZoomRamp { }
+- (BOOL)isRampingVideoZoom { return NO; }
 - (NSString*)description { return [NSString stringWithFormat:@"<IDroidCaptureDevice %@>", self.localizedName]; }
 @end
 
@@ -97,6 +126,9 @@ static IDroidCaptureDevice* device_at(AVCaptureDevicePosition position) {
     if (!g_devices[i]) {
       IDroidCaptureDevice* d = [IDroidCaptureDevice alloc];
       d.idroidPosition = i ? AVCaptureDevicePositionFront : AVCaptureDevicePositionBack;
+      d.idroidZoom = 1;
+      d.idroidFocusPoint = d.idroidExposurePoint = CGPointMake(0.5, 0.5);
+      d.idroidFocusMode = AVCaptureFocusModeContinuousAutoFocus;
       g_devices[i] = d;
     }
     return g_devices[i];
@@ -131,6 +163,7 @@ static IDroidDeviceInput* input_for(IDroidCaptureDevice* device) {
 @property(nonatomic, strong) NSMutableArray* outputs;       // AVCaptureVideoDataOutput
 @property(nonatomic, strong) NSHashTable* previewLayers;    // AVCaptureVideoPreviewLayer, weak
 @property(nonatomic, strong) NSMutableArray* photoOutputs;  // AVCapturePhotoOutput
+@property(nonatomic, strong) NSMutableArray* movieOutputs;  // AVCaptureMovieFileOutput
 @property(atomic) BOOL running;
 @property(atomic) int fd;
 // The latest whole frame, kept while the session has a photo output.
@@ -143,6 +176,7 @@ static IDroidDeviceInput* input_for(IDroidCaptureDevice* device) {
   if ((self = [super init])) {
     _outputs = [NSMutableArray array];
     _photoOutputs = [NSMutableArray array];
+    _movieOutputs = [NSMutableArray array];
     _previewLayers = [NSHashTable weakObjectsHashTable];
     _fd = -1;
   }
@@ -172,6 +206,89 @@ static IDroidSessionState* state_of(id session, BOOL make) {
     objc_setAssociatedObject(session, kStateKey, s, OBJC_ASSOCIATION_RETAIN);
   }
   return s;
+}
+
+// ---- movie files ----
+
+// One AVCaptureMovieFileOutput recording: the frames, as H.264, into the file the app named,
+// through AVAssetWriter. Video only: the microphone is not recorded here.
+@interface IDroidRecorder : NSObject
+@property(nonatomic, strong) AVAssetWriter* writer;
+@property(nonatomic, strong) AVAssetWriterInput* input;
+@property(nonatomic, strong) AVAssetWriterInputPixelBufferAdaptor* adaptor;
+@property(nonatomic, strong) NSURL* url;
+@property(nonatomic, weak) id<AVCaptureFileOutputRecordingDelegate> delegate;
+@property(nonatomic, strong) id strongDelegate;  // held until the recording ends, as AVFoundation does
+@property(nonatomic, strong) dispatch_queue_t queue;
+@property(nonatomic) CMTime first, last;
+@property(nonatomic) BOOL started, stopping;
+@end
+
+@implementation IDroidRecorder
+@end
+
+static const void* kRecorderKey = &kRecorderKey;
+
+static CGAffineTransform upright_transform(uint32_t flags) {
+  unsigned turns = (flags >> kTurnShift) & 3;
+  return CGAffineTransformMakeRotation((CGFloat)turns * M_PI / 2);
+}
+
+// A frame to the recording (on its queue): the writer starts at the first one, sized by it.
+static void record_frame(AVCaptureMovieFileOutput* output, IDroidRecorder* r, CVPixelBufferRef pb, uint32_t w,
+                         uint32_t h, uint32_t flags, CMTime t) {
+  if (r.stopping) return;
+  if (!r.started) {
+    NSString* ext = r.url.pathExtension.lowercaseString;
+    AVFileType type = [ext isEqualToString:@"mp4"] || [ext isEqualToString:@"m4v"] ? AVFileTypeMPEG4 : AVFileTypeQuickTimeMovie;
+    [[NSFileManager defaultManager] removeItemAtURL:r.url error:nil];
+    NSError* error = nil;
+    r.writer = [AVAssetWriter assetWriterWithURL:r.url fileType:type error:&error];
+    NSDictionary* settings = @{AVVideoCodecKey : AVVideoCodecTypeH264, AVVideoWidthKey : @(w), AVVideoHeightKey : @(h)};
+    r.input = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeVideo outputSettings:settings];
+    r.input.expectsMediaDataInRealTime = YES;
+    r.input.transform = upright_transform(flags);
+    r.adaptor = [AVAssetWriterInputPixelBufferAdaptor assetWriterInputPixelBufferAdaptorWithAssetWriterInput:r.input
+                                                                                 sourcePixelBufferAttributes:nil];
+    if (!r.writer || ![r.writer canAddInput:r.input]) {
+      say([NSString stringWithFormat:@"movie: cannot write %@: %@", r.url.path, error]);
+      r.stopping = YES;
+      return;
+    }
+    [r.writer addInput:r.input];
+    [r.writer startWriting];
+    [r.writer startSessionAtSourceTime:t];
+    r.first = t;
+    r.started = YES;
+    id<AVCaptureFileOutputRecordingDelegate> d = r.delegate;
+    NSURL* url = r.url;
+    if ([d respondsToSelector:@selector(captureOutput:didStartRecordingToOutputFileAtURL:fromConnections:)])
+      dispatch_async(dispatch_get_main_queue(), ^{
+        [d captureOutput:output didStartRecordingToOutputFileAtURL:url fromConnections:@[]];
+      });
+  }
+  if (r.input.readyForMoreMediaData && [r.adaptor appendPixelBuffer:pb withPresentationTime:t]) r.last = t;
+}
+
+// Ends the recording (on its queue) and tells the delegate, with an error where nothing was written.
+static void finish_recording(AVCaptureMovieFileOutput* output, IDroidRecorder* r) {
+  r.stopping = YES;  // where nothing came, or the writer could not start, the delegate gets an error
+  void (^tell)(NSError*) = ^(NSError* error) {
+    id<AVCaptureFileOutputRecordingDelegate> d = r.delegate;
+    NSURL* url = r.url;
+    dispatch_async(dispatch_get_main_queue(), ^{
+      [d captureOutput:output didFinishRecordingToOutputFileAtURL:url fromConnections:@[] error:error];
+      r.strongDelegate = nil;
+    });
+  };
+  if (!r.started) {
+    tell([NSError errorWithDomain:AVFoundationErrorDomain code:AVErrorNoDataCaptured userInfo:nil]);
+    return;
+  }
+  [r.input markAsFinished];
+  [r.writer finishWritingWithCompletionHandler:^{
+    tell(r.writer.status == AVAssetWriterStatusCompleted ? nil : r.writer.error);
+  }];
 }
 
 // ---- frames ----
@@ -303,10 +420,12 @@ static void show_upright(CALayer* layer, IOSurfaceRef surface, uint32_t flags) {
 static void deliver(IDroidSessionState* st, const uint8_t* nv12, uint32_t w, uint32_t h, uint32_t flags, uint64_t ns) {
   NSArray* outputs;
   NSArray* layers;
+  NSArray* movies;
   BOOL keep;
   @synchronized(st) {
     outputs = [st.outputs copy];
     layers = st.previewLayers.allObjects;
+    movies = [st.movieOutputs copy];
     keep = st.photoOutputs.count > 0;
   }
   if (keep) {
@@ -339,7 +458,24 @@ static void deliver(IDroidSessionState* st, const uint8_t* nv12, uint32_t w, uin
       CFRelease(sb);
     });
   }
-  if (layers.count && !made[0]) made[0] = sample_from(nv12, w, h, ns, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, &nv12pb);
+  NSMutableArray* recording = [NSMutableArray array];
+  for (AVCaptureMovieFileOutput* m in movies) {
+    IDroidRecorder* r = objc_getAssociatedObject(m, kRecorderKey);
+    if (r && !r.stopping) [recording addObject:m];
+  }
+  if ((layers.count || recording.count) && !made[0])
+    made[0] = sample_from(nv12, w, h, ns, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, &nv12pb);
+  if (nv12pb) {
+    CMTime t = CMTimeMake((int64_t)ns, 1000000000);
+    for (AVCaptureMovieFileOutput* m in recording) {
+      IDroidRecorder* r = objc_getAssociatedObject(m, kRecorderKey);
+      CVPixelBufferRef held = (CVPixelBufferRef)CFRetain(nv12pb);
+      dispatch_async(r.queue, ^{
+        record_frame(m, r, held, w, h, flags, t);
+        CFRelease(held);
+      });
+    }
+  }
   CVPixelBufferRef pb = nv12pb;
   IOSurfaceRef surface = pb ? CVPixelBufferGetIOSurface(pb) : NULL;
   if (layers.count && surface) {
@@ -413,6 +549,24 @@ static void* reader_main(void* arg) {
   return NULL;
 }
 
+// The device a reading session uses, and its camera's fd: where zoom and focus go.
+static IDroidCaptureDevice* g_active_device;
+static int g_active_fd = -1;
+
+// The device's zoom and focus point to the camera, as a control record (kernel/hostlink.h),
+// when a session reads its camera. Continuous focus at the middle is the camera's own.
+static void send_lens(IDroidCaptureDevice* device) {
+  @synchronized([IDroidCaptureDevice class]) {
+    if (device != g_active_device || g_active_fd < 0) return;
+    CGPoint p = device.idroidFocusPoint;
+    BOOL own = device.idroidFocusMode == AVCaptureFocusModeContinuousAutoFocus && p.x == 0.5 && p.y == 0.5;
+    float v[3] = {(float)device.videoZoomFactor, own ? -1.f : (float)p.x, own ? -1.f : (float)p.y};
+    uint8_t rec[16] = {2};
+    memcpy(rec + 4, v, sizeof v);
+    write(g_active_fd, rec, sizeof rec);
+  }
+}
+
 static BOOL start_reading(id session, IDroidSessionState* st) {
   if (st.running) return YES;
   int fd = open(kDevice, O_RDWR);
@@ -440,6 +594,11 @@ static BOOL start_reading(id session, IDroidSessionState* st) {
     return NO;
   }
   pthread_detach(t);
+  @synchronized([IDroidCaptureDevice class]) {
+    g_active_device = st.input.idroidDevice;
+    g_active_fd = fd;
+  }
+  send_lens(st.input.idroidDevice);
   say(@"session started on this device's camera");
   return YES;
 }
@@ -449,6 +608,12 @@ static void stop_reading(IDroidSessionState* st) {
   st.running = NO;
   int fd = st.fd;
   st.fd = -1;
+  @synchronized([IDroidCaptureDevice class]) {
+    if (g_active_fd == fd) {
+      g_active_fd = -1;
+      g_active_device = nil;
+    }
+  }
   uint8_t off[8] = {0};
   write(fd, off, sizeof off);
   // The reader polls at most 200 ms more; closing now ends its read with EBADF at worst.
@@ -650,16 +815,19 @@ static void install(void) {
   }, NO);
   __block IMP o_can_out = replace(S, @selector(canAddOutput:), ^BOOL(id self, AVCaptureOutput* out) {
     if ([out isKindOfClass:[AVCaptureVideoDataOutput class]]) return YES;
-    if ([out isKindOfClass:[AVCapturePhotoOutput class]] && state_of(self, NO).input) return YES;
+    if (([out isKindOfClass:[AVCapturePhotoOutput class]] || [out isKindOfClass:[AVCaptureMovieFileOutput class]]) &&
+        state_of(self, NO).input)
+      return YES;
     return o_can_out ? ((BOOL(*)(id, SEL, id))o_can_out)(self, @selector(canAddOutput:), out) : NO;
   }, NO);
   __block IMP o_add_out = replace(S, @selector(addOutput:), ^(id self, AVCaptureOutput* out) {
     if ([out isKindOfClass:[AVCaptureVideoDataOutput class]]) {
       IDroidSessionState* st = state_of(self, YES);
       @synchronized(st) { [st.outputs addObject:out]; }
-    } else if ([out isKindOfClass:[AVCapturePhotoOutput class]]) {
+    } else if ([out isKindOfClass:[AVCapturePhotoOutput class]] || [out isKindOfClass:[AVCaptureMovieFileOutput class]]) {
       IDroidSessionState* st = state_of(self, YES);
-      @synchronized(st) { [st.photoOutputs addObject:out]; }
+      BOOL photo = [out isKindOfClass:[AVCapturePhotoOutput class]];
+      @synchronized(st) { [photo ? st.photoOutputs : st.movieOutputs addObject:out]; }
       IDroidWeak* w = [IDroidWeak new];
       w.target = self;
       objc_setAssociatedObject(out, kSessionKey, w, OBJC_ASSOCIATION_RETAIN);
@@ -675,6 +843,7 @@ static void install(void) {
     if (st) @synchronized(st) {
         [st.outputs removeObject:out];
         [st.photoOutputs removeObject:out];
+        [st.movieOutputs removeObject:out];
         if (!st.photoOutputs.count) st.last = nil;
       }
     @try {
@@ -725,6 +894,50 @@ static void install(void) {
     }
     if (o_capture)
       ((void (*)(id, SEL, id, id))o_capture)(self, @selector(capturePhotoWithSettings:delegate:), settings, d);
+  }, NO);
+
+  Class M = [AVCaptureMovieFileOutput class];
+  __block IMP o_record = replace(M, @selector(startRecordingToOutputFileURL:recordingDelegate:),
+      ^(id self, NSURL* url, id<AVCaptureFileOutputRecordingDelegate> d) {
+        IDroidWeak* w = objc_getAssociatedObject(self, kSessionKey);
+        IDroidSessionState* st = w.target ? state_of(w.target, NO) : nil;
+        if (!st.input) {
+          if (o_record)
+            ((void (*)(id, SEL, id, id))o_record)(self, @selector(startRecordingToOutputFileURL:recordingDelegate:), url, d);
+          return;
+        }
+        IDroidRecorder* old = objc_getAssociatedObject(self, kRecorderKey);
+        if (old && !old.stopping) return;  // one at a time, as AVFoundation
+        IDroidRecorder* r = [IDroidRecorder new];
+        r.url = url;
+        r.delegate = d;
+        r.strongDelegate = d;
+        r.queue = dispatch_queue_create("dev.idroid.camshim.movie", NULL);
+        objc_setAssociatedObject(self, kRecorderKey, r, OBJC_ASSOCIATION_RETAIN);
+      }, NO);
+  __block IMP o_stop_rec = replace(M, @selector(stopRecording), ^(id self) {
+    IDroidRecorder* r = objc_getAssociatedObject(self, kRecorderKey);
+    if (!r) {
+      if (o_stop_rec) ((void (*)(id, SEL))o_stop_rec)(self, @selector(stopRecording));
+      return;
+    }
+    if (r.stopping && r.started) return;
+    dispatch_async(r.queue, ^{ finish_recording(self, r); });
+  }, NO);
+  __block IMP o_is_rec = replace(M, @selector(isRecording), ^BOOL(id self) {
+    IDroidRecorder* r = objc_getAssociatedObject(self, kRecorderKey);
+    if (r) return !r.stopping;
+    return o_is_rec ? ((BOOL(*)(id, SEL))o_is_rec)(self, @selector(isRecording)) : NO;
+  }, NO);
+  __block IMP o_url = replace(M, @selector(outputFileURL), ^NSURL*(id self) {
+    IDroidRecorder* r = objc_getAssociatedObject(self, kRecorderKey);
+    if (r) return r.url;
+    return o_url ? ((id(*)(id, SEL))o_url)(self, @selector(outputFileURL)) : nil;
+  }, NO);
+  __block IMP o_dur = replace(M, @selector(recordedDuration), ^CMTime(id self) {
+    IDroidRecorder* r = objc_getAssociatedObject(self, kRecorderKey);
+    if (r) return r.started ? CMTimeSubtract(r.last, r.first) : kCMTimeZero;
+    return o_dur ? ((CMTime(*)(id, SEL))o_dur)(self, @selector(recordedDuration)) : kCMTimeZero;
   }, NO);
 
   Class L = [AVCaptureVideoPreviewLayer class];

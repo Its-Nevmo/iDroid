@@ -66,6 +66,11 @@
 // pixels in records of at most kCameraChunk bytes. A frame the guest has no room for loses
 // its remaining records: a header that comes before a frame is whole starts a new one. The
 // process that opens the device serves the socket.
+// The guest may also write 16-byte control records: u8 2, three bytes of 0, f32 zoom (1 and
+// up: the middle 1/zoom of the picture), f32 focus point x, f32 y (0..1 across the frame as
+// the sensor gives it; -1: none, the camera's own continuous focus). The client gets each
+// change, and the current one as it connects, as u32 'IDCZ', f32 zoom, f32 x, f32 y, u32 0,
+// u32 0.
 //
 // The vibrator ends at a fifth socket, on the port after the camera's. The audio driver in
 // the guest (guest/audio) opens /dev/idroid-haptic and writes 16-byte records to it, u32

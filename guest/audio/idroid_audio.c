@@ -78,8 +78,12 @@ static UInt8 gMicRing[kMicRingFrames * 4];
 static UInt32 gMicHead, gMicCount;  // first frame, frames held
 static bool gMicPrimed;
 
+// Whether there is a haptic actuator: not where the app's switch has put
+// /private/var/idroid/haptics-off (its files/guest-off says "haptics"). Set once, as the
+// driver starts; without it the haptic objects are none of the driver's.
+static bool gHaptics;
 static int device_index(AudioObjectID device) { return device == kObjMic ? 1 : device == kObjHaptic ? 2 : 0; }
-static bool is_device(AudioObjectID o) { return o == kObjDevice || o == kObjMic || o == kObjHaptic; }
+static bool is_device(AudioObjectID o) { return o == kObjDevice || o == kObjMic || (o == kObjHaptic && gHaptics); }
 static const char* const kDeviceNames[3] = {"speaker", "microphone", "haptics"};
 
 static const AudioStreamBasicDescription kFormat = {
@@ -137,6 +141,7 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
   static const AudioObjectID kDevices[3] = {kObjDevice, kObjMic, kObjHaptic};
   const bool mic = object == kObjMic || object == kObjMicStream;
   const bool haptic = object == kObjHaptic || object == kObjHapticStream;
+  if (haptic && !gHaptics) return kAudioHardwareBadObjectError;
   const AudioObjectID kDevice[1] = {mic ? kObjMic : haptic ? kObjHaptic : kObjDevice};
   const AudioObjectID kStream[1] = {mic ? kObjMicStream : haptic ? kObjHapticStream : kObjStream};
   const bool this_side = mic ? input_side : output_side;
@@ -148,7 +153,7 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
         case kAudioObjectPropertyOwner: PUT(AudioObjectID, kAudioObjectUnknown);
         case kAudioObjectPropertyManufacturer: PUT(CFStringRef, CFSTR("iDroid"));
         case kAudioObjectPropertyOwnedObjects:
-        case kAudioPlugInPropertyDeviceList: return put_array(kDevices, 3, sizeof(AudioObjectID), inSize, outSize, out);
+        case kAudioPlugInPropertyDeviceList: return put_array(kDevices, gHaptics ? 3 : 2, sizeof(AudioObjectID), inSize, outSize, out);
         case kAudioPlugInPropertyBoxList: return put_array(kDevices, 0, sizeof(AudioObjectID), inSize, outSize, out);
         case kAudioPlugInPropertyTranslateUIDToBox: PUT(AudioObjectID, kAudioObjectUnknown);
         case kAudioPlugInPropertyTranslateUIDToDevice: {
@@ -156,7 +161,7 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
           PUT(AudioObjectID, !uid                         ? kAudioObjectUnknown
                              : CFEqual(uid, kDeviceUID) ? kObjDevice
                              : CFEqual(uid, kMicUID)    ? kObjMic
-                             : CFEqual(uid, kHapticUID) ? kObjHaptic
+                             : CFEqual(uid, kHapticUID) && gHaptics ? kObjHaptic
                                                         : kAudioObjectUnknown);
         }
         case kAudioPlugInPropertyResourceBundle: PUT(CFStringRef, CFSTR(""));
@@ -362,9 +367,12 @@ static OSStatus Initialize(AudioServerPlugInDriverRef driver, AudioServerPlugInH
   gMic = open("/dev/idroid-mic", O_RDWR | O_NONBLOCK | O_CLOEXEC);
   os_log(gLog, "device '%{public}@', %.0f Hz, %d channels, 16-bit: %{public}s", kMicUID, kSampleRate, kChannels,
          gMic >= 0 ? "ready" : "no /dev/idroid-mic, it hears silence");
-  gHaptic = open("/dev/idroid-haptic", O_WRONLY | O_CLOEXEC);
+  gHaptics = access("/private/var/idroid/haptics-off", F_OK) != 0;
+  if (gHaptics) gHaptic = open("/dev/idroid-haptic", O_WRONLY | O_CLOEXEC);
   os_log(gLog, "device '%{public}@': %{public}s", kHapticUID,
-         gHaptic >= 0 ? "ready" : "no /dev/idroid-haptic, nothing vibrates");
+         !gHaptics      ? "switched off (haptics-off), not presented"
+         : gHaptic >= 0 ? "ready"
+                        : "no /dev/idroid-haptic, nothing vibrates");
   return kAudioHardwareNoError;
 }
 
