@@ -1838,7 +1838,7 @@ void* motion_watch_main(void*) {
   if (!m) return nullptr;
   uint32_t seen = m->seq.load();
   uint32_t accel_seen = 0, gyro_seen = 0, orientation_sent = ~0u;
-  bool said = false;
+  bool said = false, said_no_queue = false, said_no_service = false;
   while (true) {
     MotionShared now;
     if (motion_read(&now)) {
@@ -1858,7 +1858,17 @@ void* motion_watch_main(void*) {
           if (d->queue) {
             orientation_sent = now.orientation;
             orientation_event(*d, now.orientation);
+            ILOG(kLoad, "motion: orientation %u sent (usage %#x) to pid %d", now.orientation,
+                 kUsageDeviceOrientationFirst + now.orientation, static_cast<int>(getpid()));
+          } else if (!said_no_queue) {
+            said_no_queue = true;
+            ILOG(kLoad, "motion: orientation %u: the service has no queue mapped in pid %d", now.orientation,
+                 static_cast<int>(getpid()));
           }
+        } else if (!said_no_service) {
+          said_no_service = true;
+          ILOG(kLoad, "motion: orientation %u: no orientation service in pid %d", now.orientation,
+               static_cast<int>(getpid()));
         }
       }
       if (!said && (now.accel_count || now.gyro_count)) {
