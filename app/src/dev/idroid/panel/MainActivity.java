@@ -162,6 +162,15 @@ public final class MainActivity extends Activity {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
+        // An attached keyboard's keys are iOS's hardware keyboard's (HardwareKeyboard).
+        if (HardwareKeyboard.from(e) && e.getKeyCode() != KeyEvent.KEYCODE_BACK) {
+            int hid = HardwareKeyboard.usage(e.getKeyCode());
+            if (hid != 0) {
+                if (e.getRepeatCount() == 0 && (e.getAction() == KeyEvent.ACTION_DOWN || e.getAction() == KeyEvent.ACTION_UP))
+                    link.key(HardwareKeyboard.PAGE, hid, e.getAction() == KeyEvent.ACTION_DOWN);
+                return true;
+            }
+        }
         // Before Android 13 back is a key (from 13 on, onCreate's callback has it), with nothing
         // of the gesture before its end.
         if (e.getKeyCode() == KeyEvent.KEYCODE_BACK) {
