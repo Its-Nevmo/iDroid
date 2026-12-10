@@ -211,6 +211,7 @@ public final class MainActivity extends Activity {
         if (Location.permitted(this)) location.start(this);
         clip.start();
         host.start();
+        followNightMode();
         // Asked once a showing, together: a refusal is not asked again until the next.
         java.util.ArrayList<String> ask = new java.util.ArrayList<>();
         if (!Location.permitted(this) && !askedLocation) {  // iOS's apps get this device's location (Location)
@@ -244,6 +245,18 @@ public final class MainActivity extends Activity {
             camera.stop();  // a new connection hears the guest's ask again, now with the permission
             startCamera();
         }
+    }
+
+    /** iOS's appearance follows Android's night mode (guest/hostd/appearance.m). */
+    private void followNightMode() {
+        int night = getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
+        host.write("appearance", night == android.content.res.Configuration.UI_MODE_NIGHT_YES ? "1 dark\n" : "1 light\n");
+    }
+
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration config) {
+        super.onConfigurationChanged(config);
+        followNightMode();  // the activity is not made again for it: configChanges has uiMode
     }
 
     @Override

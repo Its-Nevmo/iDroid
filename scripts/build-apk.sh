@@ -74,6 +74,15 @@ for daemon in build/guest-installer/idroid-installd build/guest-dns/idroid-dns b
   fi
 done
 (cd "$O" && zip -q -r base.apk assets/daemons)
+# The camera shim (scripts/build-camprobe.sh), which GuestFiles puts in /usr/lib/idroid; ikernel
+# inserts it only into the programs --camera-apps names (docs/camera.md).
+if [ -f build/guest-camera/libidroidcam.dylib ]; then
+  mkdir -p "$O/assets/camera"
+  cp build/guest-camera/libidroidcam.dylib "$O/assets/camera/"
+  (cd "$O" && zip -q -r base.apk assets/camera)
+else
+  echo "build-apk.sh: no build/guest-camera/libidroidcam.dylib"
+fi
 "$BT/zipalign" -f 4 "$O/base.apk" "$O/aligned.apk"
 # One signing key for every build, so a new build installs over the last one.
 KS=build/debug.keystore

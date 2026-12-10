@@ -1,0 +1,553 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// The camera shim (docs/camera.md, stage 2): this device's camera for an iOS app that takes
+// frames through AVCaptureVideoDataOutput or shows them in an AVCaptureVideoPreviewLayer.
+//
+// iOS's own camera path ends at the ISP, which iDroid does not have, so AVFoundation in the
+// app finds no camera. ikernel inserts this library into the programs --camera-apps names
+// (DYLD_INSERT_LIBRARIES; none by default). It then:
+//   - answers AVCaptureDevice's lookups, when they find nothing, with one device of its own
+//     (back or front, as asked), and camera access as granted;
+//   - takes that device's AVCaptureDeviceInput out of the real session's hands: a session
+//     that has it does not start the firmware's capture (cameracaptured), it reads
+//     /dev/idroid-camera (kernel/hostlink.h) instead;
+//   - hands each frame, as an IOSurface-backed NV12 CVPixelBuffer in a CMSampleBuffer, to
+//     every AVCaptureVideoDataOutput delegate of the session, on its queue, and shows it in
+//     every AVCaptureVideoPreviewLayer of the session.
+// Still photos (AVCapturePhotoOutput), movie files, and the device's controls (focus,
+// exposure, zoom, torch) are not answered: those calls reach AVFoundation as before.
+//
+// Everything here is looked up at run time: a firmware whose AVFoundation differs gets a log
+// line in the app's stderr and the app as it was, not a crash.
+#import <AVFoundation/AVFoundation.h>
+#import <CoreMedia/CoreMedia.h>
+#import <CoreVideo/CoreVideo.h>
+#import <Foundation/Foundation.h>
+#import <QuartzCore/QuartzCore.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <objc/runtime.h>
+#include <poll.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static const char kDevice[] = "/dev/idroid-camera";
+static const uint32_t kFrameMagic = 0x46434449;  // 'IDCF'
+static const size_t kChunk = 32768;              // kCameraChunk
+
+static void say(NSString* what) { fprintf(stderr, "idroid-camshim: %s\n", what.UTF8String); }
+
+// ---- the device ----
+
+// AVCaptureDevice has no public initializer: instances of this subclass are made with
+// class_createInstance and answer what apps ask of a camera.
+@interface IDroidCaptureDevice : AVCaptureDevice
+@property(nonatomic) AVCaptureDevicePosition idroidPosition;
+@end
+
+@implementation IDroidCaptureDevice
+- (NSString*)uniqueID {
+  return self.idroidPosition == AVCaptureDevicePositionFront ? @"dev.idroid.camera.front" : @"dev.idroid.camera.back";
+}
+- (NSString*)modelID { return @"iDroid Camera"; }
+- (NSString*)localizedName {
+  return self.idroidPosition == AVCaptureDevicePositionFront ? @"Front Camera" : @"Back Camera";
+}
+- (AVCaptureDevicePosition)position { return self.idroidPosition; }
+- (AVCaptureDeviceType)deviceType { return AVCaptureDeviceTypeBuiltInWideAngleCamera; }
+- (BOOL)hasMediaType:(AVMediaType)mediaType { return [mediaType isEqualToString:AVMediaTypeVideo]; }
+- (BOOL)isConnected { return YES; }
+- (BOOL)isSuspended { return NO; }
+- (BOOL)hasTorch { return NO; }
+- (BOOL)hasFlash { return NO; }
+- (BOOL)lockForConfiguration:(NSError**)error { return YES; }
+- (void)unlockForConfiguration { }
+- (BOOL)supportsAVCaptureSessionPreset:(AVCaptureSessionPreset)preset { return YES; }
+- (BOOL)isFocusModeSupported:(AVCaptureFocusMode)mode { return mode == AVCaptureFocusModeContinuousAutoFocus; }
+- (BOOL)isExposureModeSupported:(AVCaptureExposureMode)mode { return mode == AVCaptureExposureModeContinuousAutoExposure; }
+- (BOOL)isWhiteBalanceModeSupported:(AVCaptureWhiteBalanceMode)mode {
+  return mode == AVCaptureWhiteBalanceModeContinuousAutoWhiteBalance;
+}
+- (AVCaptureFocusMode)focusMode { return AVCaptureFocusModeContinuousAutoFocus; }
+- (AVCaptureExposureMode)exposureMode { return AVCaptureExposureModeContinuousAutoExposure; }
+- (AVCaptureWhiteBalanceMode)whiteBalanceMode { return AVCaptureWhiteBalanceModeContinuousAutoWhiteBalance; }
+- (void)setFocusMode:(AVCaptureFocusMode)mode { }
+- (void)setExposureMode:(AVCaptureExposureMode)mode { }
+- (void)setWhiteBalanceMode:(AVCaptureWhiteBalanceMode)mode { }
+- (NSArray*)formats { return @[]; }
+- (CGFloat)videoZoomFactor { return 1; }
+- (void)setVideoZoomFactor:(CGFloat)factor { }
+- (NSString*)description { return [NSString stringWithFormat:@"<IDroidCaptureDevice %@>", self.localizedName]; }
+@end
+
+static IDroidCaptureDevice* g_devices[2];  // back, front
+
+static IDroidCaptureDevice* device_at(AVCaptureDevicePosition position) {
+  int i = position == AVCaptureDevicePositionFront ? 1 : 0;
+  @synchronized([IDroidCaptureDevice class]) {
+    if (!g_devices[i]) {
+      IDroidCaptureDevice* d = class_createInstance([IDroidCaptureDevice class], 0);
+      d.idroidPosition = i ? AVCaptureDevicePositionFront : AVCaptureDevicePositionBack;
+      g_devices[i] = d;
+    }
+    return g_devices[i];
+  }
+}
+
+static NSArray* all_devices(void) {
+  return @[ device_at(AVCaptureDevicePositionBack), device_at(AVCaptureDevicePositionFront) ];
+}
+
+// ---- the input ----
+
+@interface IDroidDeviceInput : AVCaptureDeviceInput
+@property(nonatomic, strong) IDroidCaptureDevice* idroidDevice;
+@end
+
+@implementation IDroidDeviceInput
+- (AVCaptureDevice*)device { return self.idroidDevice; }
+- (NSArray*)ports { return @[]; }
+@end
+
+static IDroidDeviceInput* input_for(IDroidCaptureDevice* device) {
+  IDroidDeviceInput* in = class_createInstance([IDroidDeviceInput class], 0);
+  in.idroidDevice = device;
+  return in;
+}
+
+// ---- what a session that has our input holds ----
+
+@interface IDroidSessionState : NSObject
+@property(nonatomic, strong) IDroidDeviceInput* input;
+@property(nonatomic, strong) NSMutableArray* outputs;       // AVCaptureVideoDataOutput
+@property(nonatomic, strong) NSHashTable* previewLayers;    // AVCaptureVideoPreviewLayer, weak
+@property(atomic) BOOL running;
+@property(atomic) int fd;
+@end
+
+@implementation IDroidSessionState
+- (instancetype)init {
+  if ((self = [super init])) {
+    _outputs = [NSMutableArray array];
+    _previewLayers = [NSHashTable weakObjectsHashTable];
+    _fd = -1;
+  }
+  return self;
+}
+@end
+
+static const void* kStateKey = &kStateKey;
+static const void* kDelegateKey = &kDelegateKey;
+static const void* kQueueKey = &kQueueKey;
+
+static IDroidSessionState* state_of(id session, BOOL make) {
+  IDroidSessionState* s = objc_getAssociatedObject(session, kStateKey);
+  if (!s && make) {
+    s = [IDroidSessionState new];
+    objc_setAssociatedObject(session, kStateKey, s, OBJC_ASSOCIATION_RETAIN);
+  }
+  return s;
+}
+
+// ---- frames ----
+
+static uint8_t clamp8(int v) { return v < 0 ? 0 : v > 255 ? 255 : (uint8_t)v; }
+
+// One whole NV12 frame as a CMSampleBuffer in `format` (full-range NV12, or 32BGRA, which
+// many apps ask of AVCaptureVideoDataOutput), and its pixel buffer, for the preview layers.
+static CMSampleBufferRef sample_from(const uint8_t* nv12, uint32_t w, uint32_t h, uint64_t ns, OSType format,
+                                     CVPixelBufferRef* out) {
+  NSDictionary* attrs = @{(id)kCVPixelBufferIOSurfacePropertiesKey : @{}};
+  CVPixelBufferRef pb = NULL;
+  if (CVPixelBufferCreate(kCFAllocatorDefault, w, h, format, (__bridge CFDictionaryRef)attrs, &pb) != kCVReturnSuccess)
+    return NULL;
+  CVPixelBufferLockBaseAddress(pb, 0);
+  const uint8_t* cb = nv12 + (size_t)w * h;
+  if (format == kCVPixelFormatType_32BGRA) {
+    uint8_t* dst = CVPixelBufferGetBaseAddress(pb);
+    size_t row = CVPixelBufferGetBytesPerRow(pb);
+    for (uint32_t r = 0; r < h; ++r) {
+      uint8_t* o = dst + r * row;
+      const uint8_t* yr = nv12 + (size_t)r * w;
+      const uint8_t* cr = cb + (size_t)(r / 2) * w;
+      for (uint32_t x = 0; x < w; ++x) {
+        int y = yr[x], u = cr[x & ~1u] - 128, v = cr[(x & ~1u) + 1] - 128;  // BT.601, full range
+        o[4 * x + 0] = clamp8(y + ((454 * u) >> 8));
+        o[4 * x + 1] = clamp8(y - ((88 * u + 183 * v) >> 8));
+        o[4 * x + 2] = clamp8(y + ((359 * v) >> 8));
+        o[4 * x + 3] = 255;
+      }
+    }
+  } else {
+    uint8_t* y = CVPixelBufferGetBaseAddressOfPlane(pb, 0);
+    size_t yRow = CVPixelBufferGetBytesPerRowOfPlane(pb, 0);
+    for (uint32_t r = 0; r < h; ++r) memcpy(y + r * yRow, nv12 + (size_t)r * w, w);
+    uint8_t* c = CVPixelBufferGetBaseAddressOfPlane(pb, 1);
+    size_t cRow = CVPixelBufferGetBytesPerRowOfPlane(pb, 1);
+    for (uint32_t r = 0; r < h / 2; ++r) memcpy(c + r * cRow, cb + (size_t)r * w, w);
+  }
+  CVPixelBufferUnlockBaseAddress(pb, 0);
+
+  CMVideoFormatDescriptionRef fmt = NULL;
+  CMSampleBufferRef sb = NULL;
+  if (CMVideoFormatDescriptionCreateForImageBuffer(kCFAllocatorDefault, pb, &fmt) == noErr) {
+    CMSampleTimingInfo t = {.duration = kCMTimeInvalid,
+                            .presentationTimeStamp = CMTimeMake((int64_t)ns, 1000000000),
+                            .decodeTimeStamp = kCMTimeInvalid};
+    CMSampleBufferCreateReadyWithImageBuffer(kCFAllocatorDefault, pb, fmt, &t, &sb);
+    CFRelease(fmt);
+  }
+  if (sb && out) *out = (CVPixelBufferRef)CFRetain(pb);
+  CFRelease(pb);
+  return sb;
+}
+
+static const void* kConnectionKey = &kConnectionKey;
+
+// A connection to hand delegates (Swift's signature has it non-optional): the output's own
+// where it has one, else one made with no ports, else nil.
+static AVCaptureConnection* connection_for(AVCaptureVideoDataOutput* o) {
+  AVCaptureConnection* c = objc_getAssociatedObject(o, kConnectionKey);
+  if (c) return c;
+  @try {
+    c = [o connectionWithMediaType:AVMediaTypeVideo];
+    if (!c) c = [AVCaptureConnection connectionWithInputPorts:@[] output:o];
+  } @catch (NSException* e) {
+    c = nil;
+  }
+  if (c) objc_setAssociatedObject(o, kConnectionKey, c, OBJC_ASSOCIATION_RETAIN);
+  return c;
+}
+
+// The frame to every video data output (in the pixel format it asked for) and preview layer.
+static void deliver(IDroidSessionState* st, const uint8_t* nv12, uint32_t w, uint32_t h, uint64_t ns) {
+  NSArray* outputs;
+  NSArray* layers;
+  @synchronized(st) {
+    outputs = [st.outputs copy];
+    layers = st.previewLayers.allObjects;
+  }
+  CMSampleBufferRef made[2] = {NULL, NULL};  // NV12, BGRA: each made once a frame, if asked
+  CVPixelBufferRef nv12pb = NULL, ignored = NULL;
+  for (AVCaptureVideoDataOutput* o in outputs) {
+    id<AVCaptureVideoDataOutputSampleBufferDelegate> d = objc_getAssociatedObject(o, kDelegateKey);
+    dispatch_queue_t q = objc_getAssociatedObject(o, kQueueKey);
+    if (!d || !q || ![d respondsToSelector:@selector(captureOutput:didOutputSampleBuffer:fromConnection:)]) continue;
+    NSNumber* asked = o.videoSettings[(id)kCVPixelBufferPixelFormatTypeKey];
+    int bgra = asked && asked.unsignedIntValue == kCVPixelFormatType_32BGRA;
+    if (!made[bgra])
+      made[bgra] = sample_from(nv12, w, h, ns,
+                               bgra ? kCVPixelFormatType_32BGRA : kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+                               bgra ? &ignored : &nv12pb);
+    CMSampleBufferRef sb = made[bgra];
+    if (!sb) continue;
+    AVCaptureConnection* c = connection_for(o);
+    CFRetain(sb);
+    dispatch_async(q, ^{
+      [d captureOutput:o didOutputSampleBuffer:sb fromConnection:c];
+      CFRelease(sb);
+    });
+  }
+  if (layers.count && !made[0]) made[0] = sample_from(nv12, w, h, ns, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, &nv12pb);
+  CVPixelBufferRef pb = nv12pb;
+  IOSurfaceRef surface = pb ? CVPixelBufferGetIOSurface(pb) : NULL;
+  if (layers.count && surface) {
+    CFRetain(pb);  // holds the surface until the layers have it
+    dispatch_async(dispatch_get_main_queue(), ^{
+      [CATransaction begin];
+      [CATransaction setDisableActions:YES];
+      for (CALayer* l in layers) l.contents = (__bridge id)CVPixelBufferGetIOSurface(pb);
+      [CATransaction commit];
+      CFRelease(pb);
+    });
+  }
+  for (int i = 0; i < 2; ++i)
+    if (made[i]) CFRelease(made[i]);
+  if (nv12pb) CFRelease(nv12pb);
+  if (ignored) CFRelease(ignored);
+}
+
+// The session's reader: frames from the device until the session stops.
+static void* reader_main(void* arg) {
+  id session = (__bridge_transfer id)arg;
+  IDroidSessionState* st = state_of(session, NO);
+  int fd = st.fd;
+  uint8_t* rec = malloc(kChunk);
+  uint8_t* frame = NULL;
+  size_t cap = 0, have = 0, need = 0;
+  uint32_t w = 0, h = 0;
+  uint64_t ns = 0;
+  BOOL in_frame = NO;
+  unsigned long frames = 0;
+  while (st.running) {
+    struct pollfd p = {fd, POLLIN, 0};
+    if (poll(&p, 1, 200) <= 0) continue;
+    ssize_t r = read(fd, rec, kChunk);
+    if (r < 0) {
+      if (errno == EAGAIN || errno == EINTR) continue;
+      break;
+    }
+    uint32_t magic = 0;
+    if (r == 24) memcpy(&magic, rec, 4);
+    if (r == 24 && magic == kFrameMagic) {
+      memcpy(&w, rec + 4, 4);
+      memcpy(&h, rec + 8, 4);
+      memcpy(&ns, rec + 16, 8);
+      need = (size_t)w * h * 3 / 2;
+      if (need > cap) {
+        free(frame);
+        frame = malloc(need);
+        cap = frame ? need : 0;
+      }
+      have = 0;
+      in_frame = frame != NULL;
+      continue;
+    }
+    if (!in_frame || have + (size_t)r > need) {
+      in_frame = NO;
+      continue;
+    }
+    memcpy(frame + have, rec, (size_t)r);
+    have += (size_t)r;
+    if (have < need) continue;
+    in_frame = NO;
+    @autoreleasepool {
+      if (frames++ == 0) say([NSString stringWithFormat:@"first frame, %ux%u", w, h]);
+      deliver(st, frame, w, h, ns);
+    }
+  }
+  free(frame);
+  free(rec);
+  return NULL;
+}
+
+static BOOL start_reading(id session, IDroidSessionState* st) {
+  if (st.running) return YES;
+  int fd = open(kDevice, O_RDWR);
+  if (fd < 0) {
+    say([NSString stringWithFormat:@"cannot open %s: errno %d", kDevice, errno]);
+    return NO;
+  }
+  BOOL front = st.input.idroidDevice.idroidPosition == AVCaptureDevicePositionFront;
+  uint8_t ask[8] = {1, front ? 1 : 0};
+  uint16_t w = 1280, h = 720, fps = 30;
+  memcpy(ask + 2, &w, 2);
+  memcpy(ask + 4, &h, 2);
+  memcpy(ask + 6, &fps, 2);
+  if (write(fd, ask, sizeof ask) != sizeof ask) {
+    close(fd);
+    return NO;
+  }
+  st.fd = fd;
+  st.running = YES;
+  pthread_t t;
+  if (pthread_create(&t, NULL, reader_main, (__bridge_retained void*)session) != 0) {
+    st.running = NO;
+    close(fd);
+    st.fd = -1;
+    return NO;
+  }
+  pthread_detach(t);
+  say(@"session started on this device's camera");
+  return YES;
+}
+
+static void stop_reading(IDroidSessionState* st) {
+  if (!st.running) return;
+  st.running = NO;
+  int fd = st.fd;
+  st.fd = -1;
+  uint8_t off[8] = {0};
+  write(fd, off, sizeof off);
+  // The reader polls at most 200 ms more; closing now ends its read with EBADF at worst.
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), dispatch_get_global_queue(0, 0), ^{
+    close(fd);
+  });
+}
+
+// ---- swizzling ----
+
+static IMP replace(Class cls, SEL sel, id block, BOOL classMethod) {
+  Class target = classMethod ? object_getClass(cls) : cls;
+  Method m = class_getInstanceMethod(target, sel);
+  if (!m) {
+    say([NSString stringWithFormat:@"no %c[%s %s]", classMethod ? '+' : '-', class_getName(cls), sel_getName(sel)]);
+    return NULL;
+  }
+  IMP imp = imp_implementationWithBlock(block);
+  // Our own implementation on this exact class, so a superclass's stays as it was.
+  if (class_addMethod(target, sel, imp, method_getTypeEncoding(m))) return method_getImplementation(m);
+  return method_setImplementation(m, imp);
+}
+
+static AVCaptureDevicePosition g_default_position = AVCaptureDevicePositionBack;
+
+static void install(void) {
+  Class D = [AVCaptureDevice class];
+  __block IMP o_default = replace(D, @selector(defaultDeviceWithMediaType:), ^id(id cls, AVMediaType type) {
+    id real = o_default ? ((id(*)(id, SEL, AVMediaType))o_default)(cls, @selector(defaultDeviceWithMediaType:), type) : nil;
+    if (real || ![type isEqualToString:AVMediaTypeVideo]) return real;
+    return device_at(g_default_position);
+  }, YES);
+  __block IMP o_typed = replace(D, @selector(defaultDeviceWithDeviceType:mediaType:position:),
+      ^id(id cls, AVCaptureDeviceType dt, AVMediaType type, AVCaptureDevicePosition pos) {
+        id real = o_typed ? ((id(*)(id, SEL, id, id, NSInteger))o_typed)(
+                                cls, @selector(defaultDeviceWithDeviceType:mediaType:position:), dt, type, pos)
+                          : nil;
+        if (real || (type && ![type isEqualToString:AVMediaTypeVideo])) return real;
+        return device_at(pos == AVCaptureDevicePositionFront ? pos : AVCaptureDevicePositionBack);
+      }, YES);
+  __block IMP o_with_id = replace(D, @selector(deviceWithUniqueID:), ^id(id cls, NSString* uid) {
+    for (IDroidCaptureDevice* d in all_devices())
+      if ([d.uniqueID isEqualToString:uid]) return d;
+    return o_with_id ? ((id(*)(id, SEL, id))o_with_id)(cls, @selector(deviceWithUniqueID:), uid) : nil;
+  }, YES);
+  replace(D, @selector(authorizationStatusForMediaType:), ^NSInteger(id cls, AVMediaType type) {
+    return AVAuthorizationStatusAuthorized;  // Android's permission is the one asked, by the app
+  }, YES);
+  replace(D, @selector(requestAccessForMediaType:completionHandler:), ^(id cls, AVMediaType type, void (^done)(BOOL)) {
+    if (done) dispatch_async(dispatch_get_global_queue(0, 0), ^{ done(YES); });
+  }, YES);
+
+  Class DS = NSClassFromString(@"AVCaptureDeviceDiscoverySession");
+  __block IMP o_devices = replace(DS, @selector(devices), ^NSArray*(id self) {
+    NSArray* real = o_devices ? ((id(*)(id, SEL))o_devices)(self, @selector(devices)) : nil;
+    if (real.count) return real;
+    return all_devices();
+  }, NO);
+
+  Class I = [AVCaptureDeviceInput class];
+  __block IMP o_input = replace(I, @selector(deviceInputWithDevice:error:), ^id(id cls, AVCaptureDevice* d, NSError** e) {
+    if ([d isKindOfClass:[IDroidCaptureDevice class]]) return input_for((IDroidCaptureDevice*)d);
+    return o_input ? ((id(*)(id, SEL, id, NSError**))o_input)(cls, @selector(deviceInputWithDevice:error:), d, e) : nil;
+  }, YES);
+  __block IMP o_init = replace(I, @selector(initWithDevice:error:), ^id(id self, AVCaptureDevice* d, NSError** e) {
+    // An init returns its object retained, and a block's result is not: one more retain,
+    // so that the caller's release balances. `self`, made by alloc and never initialized,
+    // is left alone (a few bytes, once a session).
+    if ([d isKindOfClass:[IDroidCaptureDevice class]])
+      return (__bridge id)(__bridge_retained void*)input_for((IDroidCaptureDevice*)d);
+    return o_init ? ((id(*)(id, SEL, id, NSError**))o_init)(self, @selector(initWithDevice:error:), d, e) : nil;
+  }, NO);
+
+  Class O = [AVCaptureVideoDataOutput class];
+  __block IMP o_delegate = replace(O, @selector(setSampleBufferDelegate:queue:), ^(id self, id d, dispatch_queue_t q) {
+    objc_setAssociatedObject(self, kDelegateKey, d, OBJC_ASSOCIATION_ASSIGN);
+    objc_setAssociatedObject(self, kQueueKey, q, OBJC_ASSOCIATION_RETAIN);
+    if (o_delegate) ((void (*)(id, SEL, id, dispatch_queue_t))o_delegate)(self, @selector(setSampleBufferDelegate:queue:), d, q);
+  }, NO);
+
+  Class S = [AVCaptureSession class];
+  __block IMP o_can_in = replace(S, @selector(canAddInput:), ^BOOL(id self, AVCaptureInput* in) {
+    if ([in isKindOfClass:[IDroidDeviceInput class]]) return YES;
+    return o_can_in ? ((BOOL(*)(id, SEL, id))o_can_in)(self, @selector(canAddInput:), in) : NO;
+  }, NO);
+  __block IMP o_add_in = replace(S, @selector(addInput:), ^(id self, AVCaptureInput* in) {
+    if ([in isKindOfClass:[IDroidDeviceInput class]]) {
+      state_of(self, YES).input = (IDroidDeviceInput*)in;
+      return;
+    }
+    if (o_add_in) ((void (*)(id, SEL, id))o_add_in)(self, @selector(addInput:), in);
+  }, NO);
+  __block IMP o_rm_in = replace(S, @selector(removeInput:), ^(id self, AVCaptureInput* in) {
+    IDroidSessionState* st = state_of(self, NO);
+    if (st && st.input == in) {
+      stop_reading(st);
+      st.input = nil;
+      return;
+    }
+    if (o_rm_in) ((void (*)(id, SEL, id))o_rm_in)(self, @selector(removeInput:), in);
+  }, NO);
+  __block IMP o_inputs = replace(S, @selector(inputs), ^NSArray*(id self) {
+    NSArray* real = o_inputs ? ((id(*)(id, SEL))o_inputs)(self, @selector(inputs)) : @[];
+    IDroidSessionState* st = state_of(self, NO);
+    return st.input ? [real arrayByAddingObject:st.input] : real;
+  }, NO);
+  __block IMP o_can_out = replace(S, @selector(canAddOutput:), ^BOOL(id self, AVCaptureOutput* out) {
+    if ([out isKindOfClass:[AVCaptureVideoDataOutput class]]) return YES;
+    return o_can_out ? ((BOOL(*)(id, SEL, id))o_can_out)(self, @selector(canAddOutput:), out) : NO;
+  }, NO);
+  __block IMP o_add_out = replace(S, @selector(addOutput:), ^(id self, AVCaptureOutput* out) {
+    if ([out isKindOfClass:[AVCaptureVideoDataOutput class]]) {
+      IDroidSessionState* st = state_of(self, YES);
+      @synchronized(st) { [st.outputs addObject:out]; }
+    }
+    @try {
+      if (o_add_out) ((void (*)(id, SEL, id))o_add_out)(self, @selector(addOutput:), out);
+    } @catch (NSException* e) {
+      say([NSString stringWithFormat:@"addOutput: %@ (kept for this device's camera)", e.reason]);
+    }
+  }, NO);
+  __block IMP o_rm_out = replace(S, @selector(removeOutput:), ^(id self, AVCaptureOutput* out) {
+    IDroidSessionState* st = state_of(self, NO);
+    if (st) @synchronized(st) { [st.outputs removeObject:out]; }
+    @try {
+      if (o_rm_out) ((void (*)(id, SEL, id))o_rm_out)(self, @selector(removeOutput:), out);
+    } @catch (NSException* e) {
+    }
+  }, NO);
+  __block IMP o_start = replace(S, @selector(startRunning), ^(id self) {
+    IDroidSessionState* st = state_of(self, NO);
+    if (st.input) {
+      if (start_reading(self, st))
+        dispatch_async(dispatch_get_main_queue(), ^{
+          [[NSNotificationCenter defaultCenter] postNotificationName:AVCaptureSessionDidStartRunningNotification
+                                                              object:self];
+        });
+      return;
+    }
+    if (o_start) ((void (*)(id, SEL))o_start)(self, @selector(startRunning));
+  }, NO);
+  __block IMP o_stop = replace(S, @selector(stopRunning), ^(id self) {
+    IDroidSessionState* st = state_of(self, NO);
+    if (st.input) {
+      BOOL was = st.running;
+      stop_reading(st);
+      if (was)
+        dispatch_async(dispatch_get_main_queue(), ^{
+          [[NSNotificationCenter defaultCenter] postNotificationName:AVCaptureSessionDidStopRunningNotification
+                                                              object:self];
+        });
+      return;
+    }
+    if (o_stop) ((void (*)(id, SEL))o_stop)(self, @selector(stopRunning));
+  }, NO);
+  __block IMP o_running = replace(S, @selector(isRunning), ^BOOL(id self) {
+    IDroidSessionState* st = state_of(self, NO);
+    if (st.input) return st.running;
+    return o_running ? ((BOOL(*)(id, SEL))o_running)(self, @selector(isRunning)) : NO;
+  }, NO);
+
+  Class L = [AVCaptureVideoPreviewLayer class];
+  __block IMP o_set_session = replace(L, @selector(setSession:), ^(id self, AVCaptureSession* session) {
+    if (session) {
+      IDroidSessionState* st = state_of(session, YES);
+      @synchronized(st) { [st.previewLayers addObject:self]; }
+    }
+    if (o_set_session) ((void (*)(id, SEL, id))o_set_session)(self, @selector(setSession:), session);
+  }, NO);
+  __block IMP o_init_session = replace(L, @selector(initWithSession:), ^id(id self, AVCaptureSession* session) {
+    id layer = o_init_session ? ((id(*)(id, SEL, id))o_init_session)(self, @selector(initWithSession:), session) : nil;
+    if (layer && session) {
+      IDroidSessionState* st = state_of(session, YES);
+      @synchronized(st) { [st.previewLayers addObject:layer]; }
+    }
+    return layer;
+  }, NO);
+}
+
+__attribute__((constructor)) static void idroid_camshim_init(void) {
+  @autoreleasepool {
+    if (!NSClassFromString(@"AVCaptureDevice")) {
+      say(@"no AVFoundation in this program: nothing to do");
+      return;
+    }
+    const char* pos = getenv("IDROID_CAMERA_DEFAULT");
+    if (pos && !strcmp(pos, "front")) g_default_position = AVCaptureDevicePositionFront;
+    install();
+    say(@"installed");
+  }
+}

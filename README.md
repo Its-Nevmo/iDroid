@@ -204,6 +204,7 @@ where logs are within reach and any `ikernel` option can be given:
 | `--panel-port N` | the panel link's port (0: none) |
 | `--scratch DIR` | where this run keeps its own state (the shared arena), for a guest run beside a booted system on the same root |
 | `--gpu SOCKET`, `--gpu-not PROG`, `--gpu-record FILE` | hardware rendering: the GPU's host to carry Metal out ([gpu/README.md](gpu/README.md)); programs that get no GPU; answers from a device's record with no host |
+| `--camera-apps PROG,…` | insert the camera shim into these programs (experimental, [docs/camera.md](docs/camera.md)); none by default |
 | `--refresh HZ` | the panel's refresh rate (60): how often Core Animation draws at most, and what the app asks this phone's screen for |
 
 Inside the app the same options go, one per line, into `files/ikernel.args`; a guest
@@ -234,6 +235,11 @@ module a feature. A module and the app (`HostBridge.java`) talk through small on
 in `/private/var/idroid` in the root: the app sees what iOS writes at once (inotify), and the
 daemon picks up what the app writes within a second. The daemon runs, as root, only where
 the app carries it.
+
+**Dark mode** follows Android's: the app writes `1 dark` or `1 light` to
+`/private/var/idroid/appearance` when it shows and when Android's night mode changes, and
+the `appearance` module of `idroid-hostd` sets iOS's Light/Dark switch to match
+(`UISUserInterfaceStyleMode`). Experimental: not yet tested on a device.
 
 **Brightness** is iOS's: the `brightness` module of `idroid-hostd` reads the brightness
 iOS keeps (`BKSDisplayBrightnessGetCurrent`) twice a second and writes it to
