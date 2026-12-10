@@ -283,6 +283,10 @@ changed on Android is handed over as a vCard as the app shows (`ContactsSync`), 
 before. Nothing is deleted on either side. "contacts" in `files/guest-off` switches it off.
 Experimental: not yet tested on a device.
 
+**Auto-Lock**: while iOS's screen is on, Android's stays on; when iOS turns its screen off
+(Auto-Lock, or the side button), Android's own screen timeout applies again instead of keeping
+a black screen lit. "autolock" in `files/guest-off` keeps the screen on whatever iOS does.
+
 **Calendar** events go from Android to iOS: with the calendar permission, each event added or
 changed on Android (recurring ones, and others from the last 30 days on) is handed over as the
 app shows (`CalendarSync`), and the `calendar` module of `idroid-hostd` saves it to a calendar
