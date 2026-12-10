@@ -78,6 +78,7 @@ To build the app yourself:
 scripts/build.sh            # ikernel                -> build/android/ikernel
 scripts/build-audio.sh      # the speaker's driver   -> build/guest-audio
 scripts/build-dns.sh        # DNS for Network.framework -> build/guest-dns
+scripts/build-location.sh   # Android's location for locationd -> build/guest-location
 scripts/build-installer.sh  # the IPA installer      -> build/guest-installer
 scripts/build-apk.sh        # the Android app        -> build/apk/idroid.apk
 ```
@@ -204,6 +205,13 @@ Network.framework sees a single interface. Network changes are not signalled yet
 WebKit Networking falls back to TCP for HTTPS. Its IPv4 UDP port 443 attempts via
 `connectx` return `ENETUNREACH` because QUIC path migration requires NECP flow
 registrations that the kernel does not yet provide.
+
+**Location** is Android's. With the location permission, the app writes the latest fix
+(fused provider, one a second, while iOS is on the screen) to `/private/var/idroid/location`
+in the root. The `idroid-locationd` daemon (`guest/location`) hands each new fix to
+locationd as a simulated location (`CLSimulationManager`, the interface of Xcode's Simulate
+Location), and turns Location Services on. locationd, otherwise disabled, is brought back,
+on demand, only where the app carries that daemon. Experimental: not yet tested on a device.
 
 **The panel link** (`kernel/hostlink.h`) is how the screen leaves `ikernel`: a TCP socket
 on 127.0.0.1:27042 served by the process that owns the framebuffer (backboardd). Frames

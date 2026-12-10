@@ -110,10 +110,11 @@ func prepareData(root, ikernel string, lockscreen bool) error {
 	if err := pruneLaunchdCache(root); err != nil {
 		return err
 	}
-	if err := ensureOwnJobs(root); err != nil {
+	// After disableDaemons: a daemon of iDroid's can bring back one it disables.
+	if err := disableDaemons(filepath.Join(v, "db/com.apple.xpc.launchd")); err != nil {
 		return err
 	}
-	return disableDaemons(filepath.Join(v, "db/com.apple.xpc.launchd"))
+	return ensureOwnJobs(root)
 }
 
 // Auto-removable optional wallpaper proxy apps (no Home Screen icons) that PosterBoard

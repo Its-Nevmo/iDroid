@@ -109,3 +109,71 @@ func TestDNSJob(t *testing.T) {
 		}
 	}
 }
+
+func TestLocationJob(t *testing.T) {
+	root := t.TempDir()
+	xpc := filepath.Join(root, "System/Library/xpc")
+	cache := filepath.Join(xpc, "launchd.plist")
+	daemon := filepath.Join(root, "usr/libexec/idroid-locationd")
+	launchdDB := filepath.Join(root, "private/var/db/com.apple.xpc.launchd")
+	for _, dir := range []string{xpc, filepath.Dir(daemon), launchdDB} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const locationdKey = "/System/Library/LaunchDaemons/com.apple.locationd.plist"
+	locationd := map[string]any{
+		"Label":        "com.apple.locationd",
+		"RunAtLoad":    true,
+		"KeepAlive":    true,
+		"MachServices": map[string]any{"com.apple.locationd.registration": true},
+	}
+	if err := writePlist(cache+".orig", map[string]any{"LaunchDaemons": map[string]any{locationdKey: locationd}}); err != nil {
+		t.Fatal(err)
+	}
+	// As pruneLaunchdCache and disableDaemons leave a root: no locationd.
+	if err := writePlist(cache, map[string]any{"LaunchDaemons": map[string]any{}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := disableDaemons(launchdDB); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(daemon, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, installed := range []bool{true, true, false} {
+		if !installed {
+			if err := os.Remove(daemon); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := ensureOwnJobs(root); err != nil {
+			t.Fatal(err)
+		}
+		var doc map[string]any
+		raw, _ := os.ReadFile(cache)
+		if _, err := plist.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		jobs := doc["LaunchDaemons"].(map[string]any)
+		bridge, hasBridge := jobs[locationJobKey]
+		job, hasLocationd := jobs[locationdKey].(map[string]any)
+		if hasBridge != installed || hasLocationd != installed {
+			t.Fatalf("installed=%t: bridge %#v, locationd %#v", installed, bridge, job)
+		}
+		if installed {
+			if job["RunAtLoad"] != nil || job["KeepAlive"] != nil ||
+				job["MachServices"].(map[string]any)["com.apple.locationd.registration"] != true {
+				t.Fatalf("locationd job %#v", job)
+			}
+		}
+		var disabled map[string]any
+		raw, _ = os.ReadFile(filepath.Join(launchdDB, "disabled.plist"))
+		if _, err := plist.Unmarshal(raw, &disabled); err != nil {
+			t.Fatal(err)
+		}
+		if (disabled["com.apple.locationd"] == true) == installed {
+			t.Fatalf("installed=%t: disabled.plist %#v", installed, disabled)
+		}
+	}
+}
