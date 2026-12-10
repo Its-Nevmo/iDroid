@@ -4,6 +4,9 @@
     <string name="status_first_boot_detail">大约需要一分钟，以后启动会更快。</string>
     <string name="status_failed">iOS 没有启动</string>
     <string name="status_failed_detail">日志在 files/ikernel.log</string>
+    <!-- 硬件渲染拒绝了 iOS 需要的管线：同一套系统，改用 CPU 启动。 -->
+    <string name="status_no_gpu">正在改用软件渲染启动 iOS</string>
+    <string name="status_no_gpu_detail">这台设备的 GPU 驱动无法构建 iOS 需要的某个管线，已自动改用 CPU 渲染（较慢，但能进系统）。</string>
 
     <string name="setup_step">第 %1$d 步，共 %2$d 步</string>
     <string name="next">下一步</string>

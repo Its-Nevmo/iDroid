@@ -26,6 +26,7 @@ final class Kernel {
     // while every later boot of the same volume comes up on the GPU. HomeReady restarts it on
     // the GPU once its Home Screen is up.
     private static boolean firstBootOnCpu;
+    private static boolean gpu;  // this boot draws with the GPU's host (Gpu), not on the CPU
 
     enum State { NO_FIRMWARE, RUNNING, FAILED }
 
@@ -33,6 +34,11 @@ final class Kernel {
 
     static File home(Context c) {
         return c.getFilesDir();
+    }
+
+    /** Does the boot under way draw with the GPU's host, rather than on the CPU? */
+    static boolean drawsWithGpu() {
+        return gpu;
     }
 
     /** Is the firmware's root file system in place (scripts/demo.sh puts it there)? */
@@ -57,7 +63,10 @@ final class Kernel {
         Locales.apply(c, new File(home, "root"));  // Android's time zone, languages, clock format
         firstBootOnCpu = Setup.firstBoot(c) && Gpu.wanted(c, home);
         if (firstBootOnCpu) Log.i(TAG, "first boot of this Data volume: on the CPU, then again on the GPU");
-        else cmd.addAll(Gpu.start(c, home));  // hardware rendering, where the GPU's host starts
+        java.util.List<String> hardware = firstBootOnCpu ? java.util.Collections.<String>emptyList()
+                : Gpu.start(c, home);  // hardware rendering, where the GPU's host starts
+        gpu = !hardware.isEmpty();
+        cmd.addAll(hardware);
         java.util.List<String> args = lines(new File(home, "ikernel.args"));
         if (GuestFiles.isOff(new File(home, "root"), "camera")) {  // guest-off: no camera shim
             int at = args.indexOf("--camera-apps");
@@ -85,6 +94,16 @@ final class Kernel {
             Log.e(TAG, "cannot start ikernel", e);
             return State.FAILED;
         }
+    }
+
+    /**
+     * Stops what is left of the boot under way and boots again, where boot() would find it
+     * still running and say nothing changed: the GPU's fallback (GpuWatch) does.
+     */
+    static synchronized State reboot(Context c) {
+        killAll();
+        process = null;
+        return boot(c);
     }
 
     /**
