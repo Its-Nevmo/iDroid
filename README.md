@@ -220,6 +220,11 @@ in `/private/var/idroid` in the root: the app sees what iOS writes at once (inot
 daemon picks up what the app writes within a second. The daemon runs, as root, only where
 the app carries it.
 
+**Brightness** is iOS's: the `brightness` module of `idroid-hostd` reads the brightness
+iOS keeps (`BKSDisplayBrightnessGetCurrent`) twice a second and writes it to
+`/private/var/idroid/brightness` when it changes; the app sets its window's brightness to it
+while iOS is on the screen (never below 2%). Experimental: not yet tested on a device.
+
 **The panel link** (`kernel/hostlink.h`) is how the screen leaves `ikernel`: a TCP socket
 on 127.0.0.1:27042 served by the process that owns the framebuffer (backboardd). Frames
 (when the picture changes, at most 30 a second) and the panel's power state go out;
