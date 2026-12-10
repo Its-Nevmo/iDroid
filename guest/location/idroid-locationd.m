@@ -21,6 +21,7 @@
 #import <Foundation/Foundation.h>
 #include <objc/runtime.h>
 #include <stdio.h>
+#include <sys/stat.h>
 
 static const char kFix[] = "/private/var/idroid/location";
 
@@ -80,6 +81,15 @@ static NSObject* simulation(void) {
 // The fix in kFix if it is a new one: NO when there is none, it cannot be read, or it is the
 // one delivered last.
 static BOOL read_fix(long long* seq, double v[7]) {
+  // The file is replaced whole for each fix: one unchanged since the last look is not read.
+  static struct timespec seen;
+  static off_t seen_size = -1;
+  struct stat st;
+  if (stat(kFix, &st) != 0) return NO;
+  if (st.st_mtimespec.tv_sec == seen.tv_sec && st.st_mtimespec.tv_nsec == seen.tv_nsec && st.st_size == seen_size)
+    return NO;
+  seen = st.st_mtimespec;
+  seen_size = st.st_size;
   FILE* f = fopen(kFix, "r");
   if (!f) return NO;
   int version = 0;

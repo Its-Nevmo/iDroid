@@ -9,6 +9,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.RectF;
+import android.hardware.display.DisplayManager;
 import android.os.SystemClock;
 import android.view.Choreographer;
 import android.view.Display;
@@ -84,8 +85,17 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         keepMoving();
     };
 
+    /**
+     * Touches as they come, not gathered to the frame: at 120 Hz a finger's samples reach iOS up
+     * to a frame sooner. Off (Android's batching, as before) with "touch-unbuffered" in files/guest-off.
+     */
+    private final boolean unbufferedTouch;
+
     PanelView(Context context) {
         super(context);
+        java.io.File root = new java.io.File(Kernel.home(context), "root");
+        unbufferedTouch = !GuestFiles.isOff(root, "touch-unbuffered");
+        DisplayLink.waitRelease(GuestFiles.isOff(root, "display-fence"));
         getHolder().addCallback(this);
         textPaint.setColor(Color.LTGRAY);
         textPaint.setTextAlign(Paint.Align.CENTER);
@@ -108,7 +118,35 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         super.onAttachedToWindow();
         int hz = refreshHz;
         if (hz > 0) onRefreshRate(hz);
+        DisplayManager dm = getContext().getSystemService(DisplayManager.class);
+        if (dm != null) dm.registerDisplayListener(refreshWatch, getHandler());
     }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        DisplayManager dm = getContext().getSystemService(DisplayManager.class);
+        if (dm != null) dm.unregisterDisplayListener(refreshWatch);
+        super.onDetachedFromWindow();
+    }
+
+    /**
+     * For logcat (tag iDroid): the rate the screen refreshes at as it changes, beside iOS's.
+     * What a vendor's own refresh policy gives the panel is told here.
+     */
+    private float loggedHz;
+    private final DisplayManager.DisplayListener refreshWatch = new DisplayManager.DisplayListener() {
+        @Override public void onDisplayAdded(int id) { }
+        @Override public void onDisplayRemoved(int id) { }
+        @Override public void onDisplayChanged(int id) {
+            Display d = getDisplay();
+            if (d == null || d.getDisplayId() != id) return;
+            float hz = d.getRefreshRate();
+            if (Math.abs(hz - loggedHz) < 0.5f) return;
+            loggedHz = hz;
+            android.util.Log.i("iDroid", "screen: refreshes at " + Math.round(hz) + " Hz; iOS draws at most "
+                    + refreshHz + " a second");
+        }
+    };
 
     // ---- drawing ----
 
@@ -344,6 +382,9 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             attrs.preferredDisplayModeId = best.getModeId();
             attrs.preferredRefreshRate = best.getRefreshRate();
             window.setAttributes(attrs);
+            android.util.Log.i("iDroid", "screen: asks for mode " + best.getModeId() + " ("
+                    + Math.round(best.getRefreshRate()) + " Hz) for iOS's " + hz + "; now "
+                    + Math.round(display.getRefreshRate()) + " Hz");
         });
     }
 
@@ -531,6 +572,8 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         }
         switch (action) {
             case MotionEvent.ACTION_DOWN:
+                if (unbufferedTouch) requestUnbufferedDispatch(e);
+                // fall through
             case MotionEvent.ACTION_POINTER_DOWN: {
                 int i = e.getActionIndex();
                 int f = fingerOf(e.getPointerId(i), true);

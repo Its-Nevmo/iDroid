@@ -163,10 +163,10 @@ class DisplayOut {
     const double t = now();
     if (!since_) since_ = t;
     if (t - since_ >= 1.0) {
-      say_("the display: %u frames to the app in %.2f s (%u presents asked, %u released, %u dropped, %u taken "
-          "back, %zu held)",
-          frames_, t - since_, presented_, released_, dropped_, forced_, held_.size());
-      since_ = t, frames_ = presented_ = released_ = dropped_ = forced_ = 0;
+      say_("the display: %u frames to the app in %.2f s (%u presents asked, %u released, %u of them with a fence, "
+          "%u dropped, %u taken back, %zu held)",
+          frames_, t - since_, presented_, released_, fenced_, dropped_, forced_, held_.size());
+      since_ = t, frames_ = presented_ = released_ = fenced_ = dropped_ = forced_ = 0;
     }
   }
 
@@ -206,19 +206,49 @@ class DisplayOut {
       }
       for (;;) {
         DisplayPacket p;
+        // A release may carry its fence: the buffer goes back to the queue at once, and the
+        // swapchain's take of it waits for the fence on the GPU's side.
+        int fence = -1;
+        alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int) * 4)];
+        iovec iov = {&p, sizeof p};
+        msghdr msg = {};
+        msg.msg_iov = &iov;
+        msg.msg_iovlen = 1;
+        msg.msg_control = control;
+        msg.msg_controllen = sizeof control;
         ssize_t n;
-        do n = recv(sv[0], &p, sizeof p, 0);
+        do n = recvmsg(sv[0], &msg, MSG_CMSG_CLOEXEC);
         while (n < 0 && errno == EINTR);
-        if (n != static_cast<ssize_t>(sizeof p)) break;
+        for (cmsghdr* c = n > 0 ? CMSG_FIRSTHDR(&msg) : nullptr; c; c = CMSG_NXTHDR(&msg, c)) {
+          if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) continue;
+          const int count = static_cast<int>((c->cmsg_len - CMSG_LEN(0)) / sizeof(int));
+          for (int i = 0; i < count; ++i) {
+            int got;
+            memcpy(&got, CMSG_DATA(c) + i * sizeof(int), sizeof got);
+            if (fence < 0) fence = got; else close(got);
+          }
+        }
+        if (n != static_cast<ssize_t>(sizeof p)) {
+          if (fence >= 0) close(fence);
+          break;
+        }
         std::lock_guard<std::mutex> hold(lock_);
         if (p.magic == kDisplayReleased) {
           auto it = held_.find(p.a);
           if (it != held_.end()) {
-            AImage_delete(it->second);
+            if (fence >= 0) {
+              AImage_deleteAsync(it->second, fence);  // takes the fence
+              fence = -1;
+              ++fenced_;
+            } else {
+              AImage_delete(it->second);
+            }
             held_.erase(it);
             ++released_;
           }
+          if (fence >= 0) close(fence);
         } else if (p.magic == kDisplayShowing) {
+          if (fence >= 0) close(fence);
           const bool showing = p.a != 0;
           if (showing != showing_) say_("the display: the app %s", showing ? "shows it" : "has no surface");
           if (!showing) forget_link();  // (its buffers stay known to it, but cost little to send again)
@@ -260,5 +290,5 @@ class DisplayOut {
   std::map<uint32_t, AImage*> held_;  // the frames the app has, by sequence
   uint32_t seq_ = 0;
   double since_ = 0;
-  uint32_t frames_ = 0, presented_ = 0, released_ = 0, dropped_ = 0, forced_ = 0, failures_ = 0;
+  uint32_t frames_ = 0, presented_ = 0, released_ = 0, fenced_ = 0, dropped_ = 0, forced_ = 0, failures_ = 0;
 };

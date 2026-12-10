@@ -72,6 +72,22 @@ static void write_text(NSString* name, long long seq, NSString* text) {
   chmod(path(name).fileSystemRepresentation, 0666);
 }
 
+// Whether file `name` was replaced since the last look at it in `slot` (the app replaces each
+// whole): one that was not is not read again (up to a megabyte of text, or an image, each
+// second). Slot 0: to-ios, 1: to-ios-image.
+static BOOL changed(NSString* name, int slot) {
+  static struct timespec seen[2];
+  static off_t seen_size[2] = {-1, -1};
+  struct stat st;
+  if (stat(path(name).fileSystemRepresentation, &st) != 0) return NO;
+  if (st.st_mtimespec.tv_sec == seen[slot].tv_sec && st.st_mtimespec.tv_nsec == seen[slot].tv_nsec &&
+      st.st_size == seen_size[slot])
+    return NO;
+  seen[slot] = st.st_mtimespec;
+  seen_size[slot] = st.st_size;
+  return YES;
+}
+
 // The bytes of an image file as above: nil where there is none, or its SEQ is seq.
 static NSData* read_image(NSString* name, long long* seq) {
   NSData* data = [NSData dataWithContentsOfFile:path(name)];
@@ -113,7 +129,7 @@ static NSString* image_type(NSData* image) {
 static void step(void) {
   UIPasteboard* board = UIPasteboard.generalPasteboard;
   // An image from Android.
-  NSData* image = read_image(@"to-ios-image", &g_in_image_seq);
+  NSData* image = changed(@"to-ios-image", 1) ? read_image(@"to-ios-image", &g_in_image_seq) : nil;
   if (image && ![image isEqualToData:g_last_image]) {
     NSString* type = image_type(image);
     if (type) {
@@ -125,7 +141,7 @@ static void step(void) {
     }
   }
   // Android to iOS.
-  NSString* in = read_text(@"to-ios", &g_in_seq);
+  NSString* in = changed(@"to-ios", 0) ? read_text(@"to-ios", &g_in_seq) : nil;
   if (in && ![in isEqualToString:g_last]) {
     board.string = in;
     g_last = in;

@@ -2814,6 +2814,10 @@ int main(int argc, char** argv) {
   for (; arg < argc && argv[arg][0] == '-'; arg++) {
     if (!strcmp(argv[arg], "-v")) {
       g_verbose = true;
+    } else if (!strcmp(argv[arg], "-q")) {
+      // Quiet: no -v. The app passes -v unless files/gpu-host.args names options, so a line
+      // "-q" there drops the per-call and per-command-buffer accounting.
+      g_verbose = g_trace = g_trace_draws = false;
     } else if (!strcmp(argv[arg], "--display") && arg + 1 < argc) {
       relay = argv[++arg];
     } else if (!strcmp(argv[arg], "--mode") && arg + 1 < argc &&
@@ -2844,7 +2848,7 @@ int main(int argc, char** argv) {
   }
   if (argc - arg != 1) {
     fprintf(stderr,
-            "usage: gpu-host [-v] [--trace|--trace-draws] [--display RELAY [--mode WxH]] [--surface-ram MiB] [--no-batch] SOCKET\n"
+            "usage: gpu-host [-v|-q] [--trace|--trace-draws] [--display RELAY [--mode WxH]] [--surface-ram MiB] [--no-batch] SOCKET\n"
             "  SOCKET           \"@name\" is a socket in the abstract namespace\n"
             "  --surface-ram N  the IOSurfaces' memory, which the GPU uses in place: N MiB (1024; 0: none,\n"
             "                   every surface is copied)\n"

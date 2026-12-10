@@ -116,8 +116,12 @@ final class GuestFiles {
      * modules by name (brightness, appearance, notifications), modes (silent switch, Low Power
      * Mode and Do Not Disturb, SystemModes and their modules), haptics (the speaker driver's
      * haptic device and HapticLink), camera (the probe, the shim and its --camera-apps, the
-     * app's CameraLink), locale (Locales), framebuffer (shallowFramebuffer's file; not part of "all"), or
+     * app's CameraLink), locale (Locales), framebuffer (shallowFramebuffer's file; not part of "all"),
+     * display-fence (the app waits for a frame's release fence itself, as before 2026-12-10;
+     * DisplayLink), touch-unbuffered (touches gathered to Android's frame again; PanelView), qos
+     * (iOS's background work no longer at a lower niceness; ikernel --no-qos-nice), or
      * all of them as "all". The installer and DNS bridges have no switch: iOS needs them.
+     * (display-fence and touch-unbuffered: from the app's next start.)
      */
     static boolean isOff(File root, String word) {
         java.util.List<String> words = Kernel.lines(new File(root.getParentFile(), "guest-off"));

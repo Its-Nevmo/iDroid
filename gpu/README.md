@@ -172,7 +172,9 @@ Things that make the numbers lie: a system just booted (busy for minutes); a war
 (it holds its processors' clocks down); a vendor that caps the refresh rate (MIUI: 60 Hz
 at night, and 60 Hz whenever the screen is not being touched through Android's input).
 
-`gpu-host -v` (the default) logs once a second per client its calls and the GPU's time;
+`gpu-host -v` (the default) logs once a second per client its calls and the GPU's time
+(and reads every command buffer to count its passes and draws: `-q`, alone in
+`files/gpu-host.args`, turns that off);
 `HOST_FLAGS=--trace` a line per command buffer; `kill -USR1` of the host dumps its rings
 and queues to its log.
 

@@ -19,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -63,6 +64,7 @@ static struct Buffer g_buffers[kBuffers];
 static int g_started;
 static float g_rate;      // the pictures a second the layer gets at most (0: not said)
 static float g_rate_set;  // what the layer was last told
+static int g_wait_release;  // wait for a release fence here, not in the host's GPU (a switch)
 
 // The layer's frame rate goes with the next transaction where it changed (g_lock held).
 // Prefer Android 12's ASurfaceTransaction_setFrameRateWithChangeStrategy so the panel holds
@@ -89,10 +91,30 @@ static void set_rate(ASurfaceTransaction* t) {
   }
 }
 
-static void send_released(int fd, uint32_t seq) {
-  struct DisplayPacket p = {kDisplayReleased, seq, 0, 0, 0};
-  send(fd, &p, sizeof p, MSG_NOSIGNAL);
+// The frame `seq` is off the screen, or will be once `fence` (where >= 0; the caller keeps
+// its own) signals: the host's queue takes the buffer back at once and the GPU waits for the
+// fence, so no thread here waits for it.
+static void send_released_fenced(int fd, uint32_t seq, int fence) {
+  struct DisplayPacket p = {kDisplayReleased, seq, fence >= 0 ? 1u : 0u, 0, 0};
+  struct iovec iov = {&p, sizeof p};
+  struct msghdr msg = {0};
+  msg.msg_iov = &iov;
+  msg.msg_iovlen = 1;
+  char control[CMSG_SPACE(sizeof(int))];
+  if (fence >= 0) {
+    memset(control, 0, sizeof control);
+    msg.msg_control = control;
+    msg.msg_controllen = sizeof control;
+    struct cmsghdr* c = CMSG_FIRSTHDR(&msg);
+    c->cmsg_level = SOL_SOCKET;
+    c->cmsg_type = SCM_RIGHTS;
+    c->cmsg_len = CMSG_LEN(sizeof(int));
+    memcpy(CMSG_DATA(c), &fence, sizeof fence);
+  }
+  sendmsg(fd, &msg, MSG_NOSIGNAL);
 }
+
+static void send_released(int fd, uint32_t seq) { send_released_fenced(fd, seq, -1); }
 
 static void send_showing(void) {  // g_lock held
   if (g_client < 0) return;
@@ -109,17 +131,54 @@ struct Shown {
   struct Layer* layer;  // held
 };
 
+// For the log: frames given to the layer, and those SurfaceFlinger latched at a vsync of their
+// own (two latched at the same vsync: the first was never on the screen). Guarded by g_lock.
+static int64_t g_stats_since_ns, g_stats_last_latch;
+static uint32_t g_stats_given, g_stats_latched, g_stats_replaced;
+
+static int64_t now_ns(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
+
+// Once every few seconds while frames come: what the screen got (g_lock held).
+static void stats_note(int64_t latch) {
+  ++g_stats_given;
+  if (latch > 0 && latch != g_stats_last_latch) ++g_stats_latched;
+  else if (latch > 0) ++g_stats_replaced;
+  if (latch > 0) g_stats_last_latch = latch;
+  const int64_t now = now_ns();
+  if (!g_stats_since_ns) g_stats_since_ns = now;
+  const double seconds = (now - g_stats_since_ns) / 1e9;
+  if (seconds < 5) return;
+  LOGI("display link: %u frames in %.2f s, %u latched at a vsync of their own (%.1f a second), %u replaced "
+       "before they showed; layer asks for %.0f Hz",
+       g_stats_given, seconds, g_stats_latched, g_stats_latched / seconds, g_stats_replaced, g_rate);
+  g_stats_since_ns = now;
+  g_stats_given = g_stats_latched = g_stats_replaced = 0;
+}
+
 static void on_complete(void* context, ASurfaceTransactionStats* stats) {
   struct Shown* shown = context;
   int fence = ASurfaceTransactionStats_getPreviousReleaseFenceFd(stats, shown->layer->control);
-  if (fence >= 0) {
-    struct pollfd p = {fence, POLLIN, 0};
-    poll(&p, 1, 1000);
-    close(fence);
-  }
+  const int64_t latch = ASurfaceTransactionStats_getLatchTime(stats);
   pthread_mutex_lock(&g_lock);
-  if (shown->replaced && shown->generation == g_generation && g_client >= 0)
-    send_released(g_client, shown->replaced_seq);
+  if (shown->replaced && shown->generation == g_generation && g_client >= 0) {
+    if (g_wait_release && fence >= 0) {  // files/guest-off "display-fence": as before
+      struct pollfd p = {fence, POLLIN, 0};
+      pthread_mutex_unlock(&g_lock);
+      poll(&p, 1, 1000);
+      pthread_mutex_lock(&g_lock);
+      close(fence);
+      fence = -1;
+      if (shown->generation == g_generation && g_client >= 0) send_released(g_client, shown->replaced_seq);
+    } else {
+      send_released_fenced(g_client, shown->replaced_seq, fence);
+    }
+  }
+  if (fence >= 0) close(fence);
+  if (shown->generation == g_generation) stats_note(latch);
   layer_drop(shown->layer);
   pthread_mutex_unlock(&g_lock);
   free(shown);
@@ -367,4 +426,14 @@ JNIEXPORT jlong JNICALL Java_dev_idroid_panel_DisplayLink_frameCount(JNIEnv* env
   int64_t n = g_frames;
   pthread_mutex_unlock(&g_lock);
   return n;
+}
+
+// files/guest-off "display-fence": a frame's release fence is waited for here (as before
+// 2026-12-10), not handed to the host with the release.
+JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setWaitRelease(JNIEnv* env, jclass cls, jboolean wait) {
+  (void)env;
+  (void)cls;
+  pthread_mutex_lock(&g_lock);
+  g_wait_release = wait;
+  pthread_mutex_unlock(&g_lock);
 }

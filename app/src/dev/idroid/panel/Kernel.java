@@ -66,6 +66,8 @@ final class Kernel {
         cmd.addAll(args);
         // The motion sensors and the orientation sensor, off by word in files/guest-off (Motion).
         File root = new File(home, "root");
+        // iOS's background work at Android's background niceness (threads.h), off by word "qos".
+        if (GuestFiles.isOff(root, "qos")) cmd.add("--no-qos-nice");
         if (GuestFiles.isOff(root, "motion")) cmd.add("--no-motion");
         else if (GuestFiles.isOff(root, "rotation")) cmd.add("--no-rotation");
         if (HardwareKeyboard.wanted(c, root)) cmd.add("--keyboard");  // an attached keyboard, as iOS's
