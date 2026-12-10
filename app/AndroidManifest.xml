@@ -23,6 +23,10 @@
     <uses-permission android:name="android.permission.READ_CONTACTS" />
     <!-- iOS's haptics are this device's vibrator (HapticLink). -->
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- iOS's Clock alarms are kept by Android's alarm clock (Alarms), and set again at its start. -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- iOS's camera is this device's (CameraLink, experimental), only while a guest program asks
          for frames: the permission is asked for then, not at start. -->
     <uses-permission android:name="android.permission.CAMERA" />
@@ -50,6 +54,14 @@
             android:exported="false"
             android:theme="@android:style/Theme.Material.NoActionBar"
             android:screenOrientation="portrait" />
+        <receiver
+            android:name=".Alarms$Ringer"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
+            </intent-filter>
+        </receiver>
         <service
             android:name=".DownloadService"
             android:exported="false"

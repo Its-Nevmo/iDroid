@@ -283,6 +283,13 @@ changed on Android is handed over as a vCard as the app shows (`ContactsSync`), 
 before. Nothing is deleted on either side. "contacts" in `files/guest-off` switches it off.
 Experimental: not yet tested on a device.
 
+**Alarms** set in iOS's Clock are kept by Android: the `alarms` module of `idroid-hostd` reads
+them every 30 seconds (MobileTimer) and the app sets an Android alarm clock for the next one.
+If iOS is not running when it goes off (the app was closed, or the phone restarted), it rings
+as an alarm notification that opens iOS; while iOS runs, iOS's own alarm rings. Exact timing
+needs Android's "Alarms & reminders" permission for iDroid. "alarms" in `files/guest-off`
+switches it off. Experimental: not yet tested on a device.
+
 **Haptics** are experimental: the speaker's driver also gives the audio server a haptic
 actuator, an output device named "Haptics" that is never a default. What is played to it is
 reduced to a strength per IO cycle and written to `/dev/idroid-haptic`; ikernel's haptic link
