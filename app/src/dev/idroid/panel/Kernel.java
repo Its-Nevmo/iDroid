@@ -64,6 +64,10 @@ final class Kernel {
             if (at >= 0) args.subList(at, Math.min(at + 2, args.size())).clear();
         }
         cmd.addAll(args);
+        // The motion sensors and the orientation sensor, off by word in files/guest-off (Motion).
+        File root = new File(home, "root");
+        if (GuestFiles.isOff(root, "motion")) cmd.add("--no-motion");
+        else if (GuestFiles.isOff(root, "rotation")) cmd.add("--no-rotation");
         java.util.List<String> program = lines(new File(home, "ikernel.run"));
         if (program.isEmpty()) cmd.add("/sbin/launchd"); else cmd.addAll(program);
         try {
