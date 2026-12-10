@@ -504,6 +504,7 @@ void* mic_main(void* arg) {
 
 constexpr uint32_t kCameraControl = 0x43434449;  // 'IDCC'
 constexpr uint32_t kCameraFrame = 0x46434449;    // 'IDCF'
+constexpr uint32_t kCameraLens = 0x5a434449;     // 'IDCZ'
 constexpr size_t kCameraHeader = 24;
 
 // What the guest has asked of the camera: the record it writes to the device.
@@ -534,6 +535,7 @@ void* camera_main(void* arg) {
     }
   }
   CameraAsk ask;
+  float lens[3] = {1, -1, -1};  // zoom, focus point x, y (-1: none): the guest's last control record
   int client = -1;
   std::vector<uint8_t> out;    // control messages the client's socket has not taken yet
   std::vector<uint8_t> part;   // the client's frame so far, its header first
@@ -542,6 +544,13 @@ void* camera_main(void* arg) {
   auto tell = [&] {
     if (client < 0) return;
     const uint32_t m[6] = {kCameraControl, ask.on ? 1u : 0u, ask.facing, ask.width, ask.height, ask.fps};
+    const uint8_t* b = reinterpret_cast<const uint8_t*>(m);
+    out.insert(out.end(), b, b + sizeof m);
+  };
+  auto tell_lens = [&] {
+    if (client < 0) return;
+    uint32_t m[6] = {kCameraLens, 0, 0, 0, 0, 0};
+    memcpy(m + 1, lens, sizeof lens);
     const uint8_t* b = reinterpret_cast<const uint8_t*>(m);
     out.insert(out.end(), b, b + sizeof m);
   };
@@ -606,6 +615,7 @@ void* camera_main(void* arg) {
         setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
         client = fd;
         tell();
+        tell_lens();
         continue;  // its fds[2] is not this client's
       }
     }
@@ -638,6 +648,18 @@ void* camera_main(void* arg) {
       if (r < 0) {
         if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) continue;
         break;
+      }
+      if (r == 16 && rec[0] == 2) {  // a control record: zoom and focus point
+        float now[3];
+        memcpy(now, rec + 4, sizeof now);
+        if (!(now[0] >= 1 && now[0] <= 100)) now[0] = 1;  // also NaN
+        for (int i = 1; i < 3; ++i)
+          if (!(now[i] >= 0 && now[i] <= 1)) now[i] = -1;
+        if (memcmp(now, lens, sizeof now) != 0) {
+          memcpy(lens, now, sizeof now);
+          tell_lens();
+        }
+        continue;
       }
       if (r < 8) continue;
       CameraAsk now;
