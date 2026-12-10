@@ -149,4 +149,9 @@
     <string name="ios_apps_empty">尚未列出 iOS 应用：请先启动 iOS 并等待一分钟。</string>
     <string name="ios_apps_no_pin">此启动器无法固定快捷方式。</string>
     <string name="ios_apps_unavailable">无法打开 iOS 应用：请先设置 iOS，或 "apps" 已关闭。</string>
+    <string name="local_open">打开本地 IPSW</string>
+    <string name="local_verify">校验本地固件完整性</string>
+    <string name="local_install">正在从本地 IPSW 准备系统</string>
+    <string name="local_cancel">取消准备</string>
+    <string name="local_hint">请选择手机本地的原始 iPhone 14 IPSW。首次安装可能仍需联网获取少量 Apple 密钥数据。</string>
 </resources>

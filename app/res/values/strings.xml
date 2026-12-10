@@ -153,4 +153,9 @@
     <string name="ios_apps_empty">No iOS apps listed yet: start iOS once and wait a minute.</string>
     <string name="ios_apps_no_pin">This launcher cannot pin shortcuts.</string>
     <string name="ios_apps_unavailable">Cannot open iOS apps: set up iOS first, or "apps" is switched off.</string>
+    <string name="local_open">Open local IPSW</string>
+    <string name="local_verify">Checking local firmware integrity</string>
+    <string name="local_install">Preparing from local IPSW</string>
+    <string name="local_cancel">Cancel preparation</string>
+    <string name="local_hint">Select the original iPhone 14 IPSW from local storage. Small Apple key requests may still be needed.</string>
 </resources>
