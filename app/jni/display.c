@@ -6,7 +6,9 @@
 // is copied: not into this process, not into a bitmap.
 //
 // Java (DisplayLink) says what the layer lies on and where; a thread here serves the link.
+#include <android/choreographer.h>
 #include <android/hardware_buffer.h>
+#include <android/looper.h>
 #include <android/log.h>
 #include <android/native_window_jni.h>
 #include <android/surface_control.h>
@@ -134,7 +136,7 @@ struct Shown {
 // For the log: frames given to the layer, and those SurfaceFlinger latched at a vsync of their
 // own (two latched at the same vsync: the first was never on the screen). Guarded by g_lock.
 static int64_t g_stats_since_ns, g_stats_last_latch;
-static uint32_t g_stats_given, g_stats_latched, g_stats_replaced;
+static uint32_t g_stats_given, g_stats_latched, g_stats_replaced, g_stats_paced;
 
 static int64_t now_ns(void) {
   struct timespec ts;
@@ -153,10 +155,10 @@ static void stats_note(int64_t latch) {
   const double seconds = (now - g_stats_since_ns) / 1e9;
   if (seconds < 5) return;
   LOGI("display link: %u frames in %.2f s, %u latched at a vsync of their own (%.1f a second), %u replaced "
-       "before they showed; layer asks for %.0f Hz",
-       g_stats_given, seconds, g_stats_latched, g_stats_latched / seconds, g_stats_replaced, g_rate);
+       "before they showed, %u moved to the next vsync; layer asks for %.0f Hz",
+       g_stats_given, seconds, g_stats_latched, g_stats_latched / seconds, g_stats_replaced, g_stats_paced, g_rate);
   g_stats_since_ns = now;
-  g_stats_given = g_stats_latched = g_stats_replaced = 0;
+  g_stats_given = g_stats_latched = g_stats_replaced = g_stats_paced = 0;
 }
 
 static void on_complete(void* context, ASurfaceTransactionStats* stats) {
@@ -182,6 +184,127 @@ static void on_complete(void* context, ASurfaceTransactionStats* stats) {
   layer_drop(shown->layer);
   pthread_mutex_unlock(&g_lock);
   free(shown);
+}
+
+// ---- pacing ----
+//
+// iOS draws to a beat of its own (Core Animation's heartbeat, a timer), not to this screen's
+// vsync, and its frames come whenever the GPU has finished one: two can land before the same
+// vsync, the first never shown, and the next vsync then has none. Each frame is placed instead
+// on a vsync of its own, the earliest whose deadline it can still make after the one the frame
+// before took (Android 13's frame timelines, from a Choreographer on a thread here, asked for
+// only while frames come). No frame waits more than a vsync for it; with frames faster than
+// the screen they go as they come. Off: "display-pace" in files/guest-off.
+
+struct AChoreographerFrameCallbackData;  // (its calls are Android 13's: looked up)
+typedef int64_t (*FrameNanos)(const struct AChoreographerFrameCallbackData*, size_t);
+static struct {
+  void (*post)(AChoreographer*, void (*)(const struct AChoreographerFrameCallbackData*, void*), void*);
+  size_t (*length)(const struct AChoreographerFrameCallbackData*);
+  int64_t (*vsync_id)(const struct AChoreographerFrameCallbackData*, size_t);
+  FrameNanos present, deadline;
+  void (*set_timeline)(ASurfaceTransaction*, int64_t);
+  void (*set_desired)(ASurfaceTransaction*, int64_t);
+} g_pace_api;
+static int g_pace = 1;  // the switch (Java)
+enum { kTimelines = 8 };
+// Guarded by g_lock: the last vsync's timelines, the time a frame last came, the expected
+// present time the last paced frame took, and whether the pacing thread has a callback asked.
+static int64_t g_tl_id[kTimelines], g_tl_present[kTimelines], g_tl_deadline[kTimelines];
+static int g_tl_count;
+static int64_t g_tl_at, g_last_frame_at, g_last_present;
+static int g_vsync_asked;
+static ALooper* g_pace_looper;
+
+static void on_vsync(const struct AChoreographerFrameCallbackData* data, void* unused) {
+  (void)unused;
+  pthread_mutex_lock(&g_lock);
+  size_t n = g_pace_api.length(data);
+  if (n > kTimelines) n = kTimelines;
+  for (size_t i = 0; i < n; ++i) {
+    g_tl_id[i] = g_pace_api.vsync_id(data, i);
+    g_tl_present[i] = g_pace_api.present(data, i);
+    g_tl_deadline[i] = g_pace_api.deadline(data, i);
+  }
+  g_tl_count = (int)n;
+  g_tl_at = now_ns();
+  // Again at the next vsync while frames come (a quarter of a second after the last, no more).
+  const int again = g_pace && g_tl_at - g_last_frame_at < 250000000;
+  g_vsync_asked = again;
+  pthread_mutex_unlock(&g_lock);
+  if (again) g_pace_api.post(AChoreographer_getInstance(), on_vsync, NULL);
+}
+
+static void* pace_main(void* unused) {
+  (void)unused;
+  ALooper* looper = ALooper_prepare(0);
+  ALooper_acquire(looper);
+  AChoreographer* ch = AChoreographer_getInstance();
+  pthread_mutex_lock(&g_lock);
+  g_pace_looper = looper;
+  pthread_mutex_unlock(&g_lock);
+  for (;;) {
+    ALooper_pollOnce(-1, NULL, NULL, NULL);  // a vsync, or a frame's wake
+    pthread_mutex_lock(&g_lock);
+    const int ask = g_pace && !g_vsync_asked && now_ns() - g_last_frame_at < 250000000;
+    if (ask) g_vsync_asked = 1;
+    pthread_mutex_unlock(&g_lock);
+    if (ask && ch) g_pace_api.post(ch, on_vsync, NULL);
+  }
+  return NULL;
+}
+
+// Once: the calls (Android 13) and the thread. Whether pacing can be.
+static int pace_ready(void) {
+  static int ready = -1;
+  if (ready >= 0) return ready;
+  ready = 0;
+  g_pace_api.post = dlsym(RTLD_DEFAULT, "AChoreographer_postVsyncCallback");
+  g_pace_api.length = dlsym(RTLD_DEFAULT, "AChoreographerFrameCallbackData_getFrameTimelinesLength");
+  g_pace_api.vsync_id = dlsym(RTLD_DEFAULT, "AChoreographerFrameCallbackData_getFrameTimelineVsyncId");
+  g_pace_api.present = (FrameNanos)dlsym(RTLD_DEFAULT, "AChoreographerFrameCallbackData_getFrameTimelineExpectedPresentationTimeNanos");
+  g_pace_api.deadline = (FrameNanos)dlsym(RTLD_DEFAULT, "AChoreographerFrameCallbackData_getFrameTimelineDeadlineNanos");
+  g_pace_api.set_timeline = dlsym(RTLD_DEFAULT, "ASurfaceTransaction_setFrameTimeline");
+  g_pace_api.set_desired = dlsym(RTLD_DEFAULT, "ASurfaceTransaction_setDesiredPresentTime");
+  if (!g_pace_api.post || !g_pace_api.length || !g_pace_api.vsync_id || !g_pace_api.present ||
+      !g_pace_api.deadline || !g_pace_api.set_timeline || !g_pace_api.set_desired)
+    return 0;
+  pthread_t t;
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+  ready = pthread_create(&t, &attr, pace_main, NULL) == 0;
+  pthread_attr_destroy(&attr);
+  LOGI("display link: pacing to the screen's vsync %s", ready ? "on" : "not possible");
+  return ready;
+}
+
+// A frame's transaction: on a vsync of its own where the timelines say one is free in time
+// (g_lock held).
+static void pace(ASurfaceTransaction* t) {
+  const int64_t now = now_ns();
+  const int wake = now - g_last_frame_at >= 250000000;  // the vsync callbacks have stopped
+  g_last_frame_at = now;
+  if (!g_pace || !pace_ready()) return;
+  if (wake && g_pace_looper) ALooper_wake(g_pace_looper);
+  if (g_tl_count < 2 || now - g_tl_at > 2 * (g_tl_present[1] - g_tl_present[0])) return;  // stale
+  const int64_t period = g_tl_present[1] - g_tl_present[0];
+  if (period <= 0) return;
+  for (int i = 0; i < g_tl_count; ++i) {
+    if (g_tl_deadline[i] < now + 500000) continue;  // too late for this one (half a ms to spare)
+    if (g_tl_present[i] <= g_last_present + period / 2) continue;  // the frame before has it
+    // The earliest it can make is free: as it would go anyway, unless it is past the next
+    // after that, which only a backlog makes (frames faster than the screen): those go as
+    // they come, newer ones replacing older.
+    int first = 0;
+    while (first < g_tl_count && g_tl_deadline[first] < now + 500000) ++first;
+    if (i > first + 1) return;
+    if (i > first) ++g_stats_paced;
+    g_pace_api.set_timeline(t, g_tl_id[i]);
+    g_pace_api.set_desired(t, g_tl_present[i] - period / 2);
+    g_last_present = g_tl_present[i];
+    return;
+  }
 }
 
 // Shows or hides the layer, and how much (g_lock held, g_layer there).
@@ -214,6 +337,7 @@ static void apply(AHardwareBuffer* buffer, uint32_t width, uint32_t height, int 
     shown->layer = g_layer;
     ++g_layer->holds;
     ASurfaceTransaction_setOnComplete(t, shown, on_complete);
+    pace(t);
     g_on_screen = 1;
     g_on_screen_seq = seq;
     g_frame_width = width, g_frame_height = height;
@@ -435,5 +559,14 @@ JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setWaitRelease(JNIEnv* 
   (void)cls;
   pthread_mutex_lock(&g_lock);
   g_wait_release = wait;
+  pthread_mutex_unlock(&g_lock);
+}
+
+// files/guest-off "display-pace": frames go to the layer as they come, as before 2026-12-10.
+JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setPace(JNIEnv* env, jclass cls, jboolean on) {
+  (void)env;
+  (void)cls;
+  pthread_mutex_lock(&g_lock);
+  g_pace = on;
   pthread_mutex_unlock(&g_lock);
 }

@@ -200,8 +200,17 @@ final class Gpu {
         // iOS draws as often as this screen refreshes at its fastest.
         float fastest = 0;
         Display d = c.getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
-        if (d != null) for (Display.Mode m : d.getSupportedModes()) fastest = Math.max(fastest, m.getRefreshRate());
+        StringBuilder modes = new StringBuilder();
+        if (d != null) for (Display.Mode m : d.getSupportedModes()) {
+            fastest = Math.max(fastest, m.getRefreshRate());
+            modes.append(' ').append(m.getPhysicalWidth()).append('x').append(m.getPhysicalHeight())
+                    .append('@').append(Math.round(m.getRefreshRate()));
+        }
         if (Math.round(fastest) > 60) Collections.addAll(o, "--refresh", String.valueOf(Math.round(fastest)));
+        // Where this says 60 on a 120 Hz phone, the system offers no faster mode (One UI's motion
+        // smoothness "Standard", a power saving mode): iOS then draws at 60.
+        Log.i(TAG, "screen modes:" + modes + "; iOS draws at most " + (Math.round(fastest) > 60 ? Math.round(fastest) : 60)
+                + " a second");
         return o;
     }
 

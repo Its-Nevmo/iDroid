@@ -61,6 +61,16 @@ final class DisplayLink {
 
     private static native void setWaitRelease(boolean wait);
 
+    /**
+     * Whether each frame is placed on a vsync of its own (Android 13's frame timelines; true:
+     * the default), or goes to the screen as it comes (false: files/guest-off "display-pace").
+     */
+    static void pace(boolean on) {
+        if (LOADED) setPace(on);
+    }
+
+    private static native void setPace(boolean on);
+
     private static native void setFrameRate(float hz);
 
     private static native void setAlpha(float alpha);

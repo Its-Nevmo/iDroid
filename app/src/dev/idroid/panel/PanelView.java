@@ -96,6 +96,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         java.io.File root = new java.io.File(Kernel.home(context), "root");
         unbufferedTouch = !GuestFiles.isOff(root, "touch-unbuffered");
         DisplayLink.waitRelease(GuestFiles.isOff(root, "display-fence"));
+        DisplayLink.pace(!GuestFiles.isOff(root, "display-pace"));
         getHolder().addCallback(this);
         textPaint.setColor(Color.LTGRAY);
         textPaint.setTextAlign(Paint.Align.CENTER);
