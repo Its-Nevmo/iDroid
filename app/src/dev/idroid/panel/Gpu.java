@@ -131,6 +131,19 @@ final class Gpu {
         b.environment().put("HOME", dir.getPath());
         b.environment().put("TMPDIR", new File(dir, "tmp").getPath());
         if (XIAOMI_O1) b.environment().put("IDROID_MALI_PARTIAL", "1");
+        File home = dir.getParentFile();
+        if (!GuestFiles.isOff(new File(home, "root"), "gpu-diag")) {
+            // Why the library refuses a pipeline, once per cause, in gpu-host.log ("a pipeline
+            // create ... was refused: ..."), and the refused functions' metallibs, with a line
+            // naming the refusal, under gpu/refused-air: what a refused Core Animation pipeline
+            // needs to be reproduced off the device. Off: "gpu-diag" in files/guest-off.
+            b.environment().put("REIMS_VGPU_LOG", "warn");
+            File air = new File(dir, "refused-air");
+            air.mkdirs();
+            b.environment().put("REIMS_VGPU_REFUSED_AIR_DIR", air.getPath());
+        }
+        if (trial(home, "effects")) b.environment().put("IDROID_ALPHA_OPAQUE", "1");
+        if (trial(home, "raster-order")) b.environment().put("IDROID_RASTER_ORDER", "1");
         }
     /** SoCs whose GPU lacks VK_EXT_attachment_feedback_loop_layout where Core Animation's
      *  two-plane XR passes have been seen to abort backboardd. */
@@ -138,6 +151,25 @@ final class Gpu {
         if (android.os.Build.VERSION.SDK_INT < 31) return false;
         String soc = android.os.Build.SOC_MODEL;
         return "SM8650".equals(soc);
+    }
+
+    /**
+     * Trials on a GPU without the feedback loop (the Adreno 750), asked for by word, one a line,
+     * in files/gpu-trials (adb shell run-as dev.idroid.panel sh -c 'echo effects >>
+     * files/gpu-trials'), off again by deleting the word or the file:
+     * <ul>
+     * <li>effects: Core Animation's luma boost and backdrop compute stay on (PR #8 turns them
+     *   off), and metal2vulkan reads a two-plane target's destination alpha as opaque
+     *   (IDROID_ALPHA_OPAQUE) rather than refuse the pipelines that read it.
+     * <li>raster-order: a colour read at the fragment's own pixel through an input attachment is
+     *   ordered against the same draw's earlier writes (IDROID_RASTER_ORDER, where the driver
+     *   offers VK_EXT_rasterization_order_attachment_access): the speckled rounded corners.
+     * </ul>
+     * If a boot then stops at the Apple logo, delete the file and send files/gpu-host.log and
+     * files/gpu/refused-air.
+     */
+    static boolean trial(File home, String word) {
+        return noFeedbackLoop() && Kernel.lines(new File(home, "gpu-trials")).contains(word);
     }
 
     /** What scripts/boot-gpu.sh gives ikernel, and why, is said there. */
@@ -154,7 +186,7 @@ final class Gpu {
                     "--guest-env", "CA_DISABLE_BACKDROP_COMPUTE=1");
             return o;
         }
-        if (noFeedbackLoop()) {
+        if (noFeedbackLoop() && !trial(Kernel.home(c), "effects")) {
             // Core Animation's luma boost and backdrop compute draw into its two-plane XR
             // target and read it back (luma_boost_lph, inplace_copy_lph): framebuffer fetch,
             // which metal2vulkan refuses without VK_EXT_attachment_feedback_loop_layout, and a

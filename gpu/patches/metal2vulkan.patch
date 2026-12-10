@@ -508,7 +508,7 @@ index 2264105428cc67bdf82334234e35f8d3346d1af3..bf77dc825edb0009e4c3c35015bf8870
      /// later commands is owed, recorded first by the segment's next command, reaching every later
      /// command, or paid by the segment's end barrier where none follows. A command buffer that
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index cc3ef217f452a6231bc22eb9ac84eece2722c4b7..21f6d02d95dd295af1a357b115886ba43148141e 100644
+index cc3ef217f452a6231bc22eb9ac84eece2722c4b7..1bfb37572d9a1ba2fe923cad20699f30139d53ee 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
 @@ -38,7 +38,7 @@ use std::collections::HashMap;
@@ -580,7 +580,18 @@ index cc3ef217f452a6231bc22eb9ac84eece2722c4b7..21f6d02d95dd295af1a357b115886ba4
      pub(crate) counters: Counters,
      /// What the device's timestamps count.
      pub(crate) ticks: Ticks,
-@@ -430,6 +476,9 @@ pub(crate) struct Core {
+@@ -276,6 +322,10 @@ pub(crate) struct Core {
+     /// pipeline of a state whose functions can read a texture, which takes the loop's colour flag
+     /// at the state's make (`crate::render::Draws::reads_textures`).
+     pub(crate) feedback_loop: bool,
++    /// iDroid: device creation enabled `rasterizationOrderColorAttachmentAccess`
++    /// (`IDROID_RASTER_ORDER=1`, on a device without the feedback loop): the own-inputs form's
++    /// subpass and the pipelines made against it order their input attachment reads within a draw.
++    pub(crate) raster_order: bool,
+     /// Without the loop, every pass renders through a render pass object (`crate::render_pass`):
+     /// the render pass objects the device keeps.
+     pub(crate) render_passes: crate::render_pass::RenderPasses,
+@@ -430,6 +480,9 @@ pub(crate) struct Core {
      pub(crate) constexprs: Mutex<HashMap<(u32, [u64; 2]), Constexpr>>,
      /// [`Device::minimum_linear_texture_alignment`]'s answers, one per pixel format asked.
      pub(crate) linear_alignments: Mutex<HashMap<metal2vulkan::metal::PixelFormat, u64>>,
@@ -590,7 +601,7 @@ index cc3ef217f452a6231bc22eb9ac84eece2722c4b7..21f6d02d95dd295af1a357b115886ba4
      /// What a texture buffer's offset and width take
      /// ([`Device::minimum_texture_buffer_alignment`]).
      pub(crate) texels: crate::texture::TexelLimits,
-@@ -706,10 +755,12 @@ impl Device {
+@@ -706,10 +759,12 @@ impl Device {
              .push_next(&mut vulkan11)
              .push_next(&mut vulkan12)
              .push_next(&mut vulkan13)
@@ -604,7 +615,44 @@ index cc3ef217f452a6231bc22eb9ac84eece2722c4b7..21f6d02d95dd295af1a357b115886ba4
          if enabled(ash::khr::shader_maximal_reconvergence::NAME) {
              features = features.push_next(&mut maximal_reconvergence);
          }
-@@ -818,7 +869,15 @@ impl Device {
+@@ -775,6 +830,36 @@ impl Device {
+                 &options.extensions,
+             )
+         };
++        // iDroid: raster-order input attachments, opt-in (`IDROID_RASTER_ORDER=1`), on a device
++        // without the attachment feedback loop, which reads a colour at its own pixel through an
++        // input attachment of the subpass (`crate::render_pass`). Vulkan leaves that read unordered
++        // against the same draw's earlier writes, where Metal orders its framebuffer fetch: the
++        // overlapping fragments of one draw (a rounded corner's) then read stale colour.
++        // `VK_EXT_rasterization_order_attachment_access` orders them, where the device lists it
++        // and reports `rasterizationOrderColorAttachmentAccess`.
++        let raster_order_name = ash::ext::rasterization_order_attachment_access::NAME;
++        let mut raster_order_features =
++            vk::PhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT::default();
++        let raster_order = !capabilities.feedback_loop
++            && idroid_raster_order_wanted()
++            && listed.iter().any(|p| p.extension_name_as_c_str() == Ok(raster_order_name))
++            && {
++                let mut query = vk::PhysicalDeviceFeatures2::default().push_next(&mut raster_order_features);
++                // SAFETY: as for the floor check; the device lists the extension, so the structure
++                // may be read.
++                unsafe { vk_instance.get_physical_device_features2(raw, &mut query) };
++                raster_order_features.rasterization_order_color_attachment_access == vk::TRUE
++            };
++        let mut extensions = extensions;
++        let mut raster_order_enabled = vk::PhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT::default()
++            .rasterization_order_color_attachment_access(true);
++        if raster_order {
++            if !extensions.iter().any(|name| name.as_c_str() == raster_order_name) {
++                extensions.push(raster_order_name.to_owned());
++            }
++            features = features.push_next(&mut raster_order_enabled);
++            eprintln!("metal2vulkan: iDroid: raster-order input attachments on");
++        }
+         let pointers: Vec<*const c_char> = extensions.iter().map(|name| name.as_ptr()).collect();
+         let mut info = vk::DeviceCreateInfo::default()
+             .queue_create_infos(std::slice::from_ref(&queue_info))
+@@ -818,7 +903,15 @@ impl Device {
          // Whether a kernel reaches its buffer arguments through set 0's storage buffers, and
          // whether the device's limits hold set 2, the second-plane array.
          let buffers = translator.profile().binds_kernel_buffers();
@@ -621,7 +669,7 @@ index cc3ef217f452a6231bc22eb9ac84eece2722c4b7..21f6d02d95dd295af1a357b115886ba4
          // A device without the attachment feedback loop reads a colour attachment at the
          // fragment's own pixel through its input attachment, set 3 (`crate::render_pass`).
          let inputs = !capabilities.feedback_loop;
-@@ -830,7 +889,7 @@ impl Device {
+@@ -830,7 +923,7 @@ impl Device {
                  &device,
                  &capabilities,
                  &counters,
@@ -630,7 +678,7 @@ index cc3ef217f452a6231bc22eb9ac84eece2722c4b7..21f6d02d95dd295af1a357b115886ba4
              )
          };
          let (memory_types, done, arrays, (layout, planes_layout, inputs_layout)) = match made {
-@@ -941,6 +1000,9 @@ impl Device {
+@@ -941,6 +1034,9 @@ impl Device {
              arena_budget: crate::arena::budget(&capabilities.memory, max_block_len),
              max_framebuffer: [limits.max_framebuffer_width, limits.max_framebuffer_height],
          };
@@ -640,7 +688,7 @@ index cc3ef217f452a6231bc22eb9ac84eece2722c4b7..21f6d02d95dd295af1a357b115886ba4
          let resolve_modes = ResolveModes {
              depth: vulkan12.supported_depth_resolve_modes,
              stencil: vulkan12.supported_stencil_resolve_modes,
-@@ -978,6 +1040,7 @@ impl Device {
+@@ -978,10 +1074,12 @@ impl Device {
              coherence: crate::coherence::Coherence::of(&capabilities.memory, memory_types, atom),
              device_local,
              unified_memory,
@@ -648,7 +696,12 @@ index cc3ef217f452a6231bc22eb9ac84eece2722c4b7..21f6d02d95dd295af1a357b115886ba4
              counters,
              ticks,
              calibrated,
-@@ -1042,6 +1105,7 @@ impl Device {
+             feedback_loop: capabilities.feedback_loop,
++            raster_order,
+             render_passes,
+             fault,
+             mesh,
+@@ -1042,6 +1140,7 @@ impl Device {
              samplers: Mutex::new(SamplerTable::new(sampler_cap)),
              constexprs: Mutex::new(HashMap::new()),
              linear_alignments: Mutex::new(HashMap::new()),
@@ -656,7 +709,7 @@ index cc3ef217f452a6231bc22eb9ac84eece2722c4b7..21f6d02d95dd295af1a357b115886ba4
              texels,
              copied_overs: AtomicUsize::new(0),
              limits,
-@@ -1794,7 +1858,7 @@ unsafe fn objects(
+@@ -1794,7 +1893,7 @@ unsafe fn objects(
      device: &ash::Device,
      capabilities: &floor::Capabilities,
      counters: &Counters,
@@ -665,7 +718,7 @@ index cc3ef217f452a6231bc22eb9ac84eece2722c4b7..21f6d02d95dd295af1a357b115886ba4
  ) -> Result<(floor::MemoryTypes, Done, Arrays, Layouts), Error> {
      // SAFETY: the caller's contract.
      let memory_types =
-@@ -1802,7 +1866,14 @@ unsafe fn objects(
+@@ -1802,7 +1901,14 @@ unsafe fn objects(
      // SAFETY: the device is live.
      let made = unsafe { Done::new(device) }.and_then(|mut done| {
          // SAFETY: the device is live, with the floor's features.
@@ -681,7 +734,7 @@ index cc3ef217f452a6231bc22eb9ac84eece2722c4b7..21f6d02d95dd295af1a357b115886ba4
              Ok(arrays) => arrays,
              Err(error) => {
                  // SAFETY: the completion objects are unused.
-@@ -1975,15 +2046,33 @@ impl Core {
+@@ -1975,15 +2081,33 @@ impl Core {
          {
              return None;
          }
@@ -717,7 +770,7 @@ index cc3ef217f452a6231bc22eb9ac84eece2722c4b7..21f6d02d95dd295af1a357b115886ba4
      }
  
      /// The device's features for `format`: its linear tiling's, then its optimal tiling's.
-@@ -2031,6 +2120,14 @@ impl Core {
+@@ -2031,6 +2155,14 @@ impl Core {
          self.unified_memory
      }
  
@@ -732,6 +785,15 @@ index cc3ef217f452a6231bc22eb9ac84eece2722c4b7..21f6d02d95dd295af1a357b115886ba4
      /// A block of `class` for `len` bytes ([`Pool::take`]).
      ///
      /// Err: what [`Pool::take`] returns; [`Limit::BlockLen`](crate::Limit::BlockLen) past the
+@@ -2187,3 +2319,8 @@ impl Drop for Core {
+         }
+     }
+ }
++
++/// iDroid: whether `IDROID_RASTER_ORDER=1` is set in the host's environment (Android only).
++fn idroid_raster_order_wanted() -> bool {
++    cfg!(target_os = "android") && std::env::var("IDROID_RASTER_ORDER").as_deref() == Ok("1")
++}
 diff --git a/crates/metal2vulkan-runtime/src/driver_guard.rs b/crates/metal2vulkan-runtime/src/driver_guard.rs
 new file mode 100644
 index 0000000000000000000000000000000000000000..f8ade4557d1f1d95ffbc459c035163298f4abd55
@@ -1160,7 +1222,7 @@ index 501fde870372321329312c40629048a296b9b5f9..1c44137ac63d3194c5f3087d47d33664
          INPUT_ATTACHMENT_SET => set.bindings.iter().all(|binding| {
              let ty: vk::DescriptorType = binding.ty.into();
 diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
-index 63b1cdd6a74d4c71449f439f00995abbffec951f..f44aa594dd4a34b21c07ed7ae0c3eadddc162862 100644
+index 63b1cdd6a74d4c71449f439f00995abbffec951f..1d99277e2a92cdf04dbd002b7b02abfa0d32eb7b 100644
 --- a/crates/metal2vulkan-runtime/src/render.rs
 +++ b/crates/metal2vulkan-runtime/src/render.rs
 @@ -774,7 +774,13 @@ impl Bare {
@@ -1216,7 +1278,19 @@ index 63b1cdd6a74d4c71449f439f00995abbffec951f..f44aa594dd4a34b21c07ed7ae0c3eadd
          let samples = content.samples;
          let mut stages = Vec::new();
          let mut notes: Vec<_> = constexpr_notes(translator.profile(), &constexprs).collect();
-@@ -2909,12 +2921,37 @@ impl RenderCompiled {
+@@ -2889,6 +2901,11 @@ impl RenderCompiled {
+             (Some(bare), false) => (Some(&bare.pass), false),
+             _ => (self.pass.as_ref(), self.draws.inputs),
+         };
++        if pass.is_some_and(|pass| pass.raster_order()) {
++            blend = blend.flags(
++                vk::PipelineColorBlendStateCreateFlags::RASTERIZATION_ORDER_ATTACHMENT_ACCESS_EXT,
++            );
++        }
+         info = match pass {
+             Some(pass) => info.render_pass(pass.handle()).subpass(0),
+             None => info.push_next(&mut rendering),
+@@ -2909,12 +2926,37 @@ impl RenderCompiled {
          if topology == vk::PrimitiveTopology::PATCH_LIST {
              info = info.tessellation_state(&tessellation);
          }
@@ -1256,7 +1330,7 @@ index 63b1cdd6a74d4c71449f439f00995abbffec951f..f44aa594dd4a34b21c07ed7ae0c3eadd
      }
  }
  
-@@ -2973,6 +3010,13 @@ fn stage_module(
+@@ -2973,6 +3015,13 @@ fn stage_module(
      // translator's are, for the features device creation enabled.
      let module = unsafe { core.device.create_shader_module(&info, None) }
          .map_err(Error::vulkan("vkCreateShaderModule"))?;
@@ -1538,6 +1612,52 @@ index 61b0456130da71e8dff08825e847f6be9ac3fb5e..28ca0847f497fe906987471d77fd07be
                      });
                  bytes[at..at + 4].copy_from_slice(&index.to_le_bytes());
              }
+diff --git a/crates/metal2vulkan-runtime/src/render_pass.rs b/crates/metal2vulkan-runtime/src/render_pass.rs
+index 6613f2ea0c326f154f0f0bd81895e1574b968384..d6a08520ca06b1702418f16aefacf6eccb47fdb2 100644
+--- a/crates/metal2vulkan-runtime/src/render_pass.rs
++++ b/crates/metal2vulkan-runtime/src/render_pass.rs
+@@ -261,6 +261,12 @@ impl Shape {
+             .src_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
+             .dst_access_mask(vk::AccessFlags::INPUT_ATTACHMENT_READ)
+             .dependency_flags(vk::DependencyFlags::BY_REGION);
++        // iDroid: the own inputs form's reads in rasterization order (`Core::raster_order`).
++        let raster_order = self.inputs.is_some() && core.raster_order;
++        if raster_order {
++            subpass = subpass
++                .flags(vk::SubpassDescriptionFlags::RASTERIZATION_ORDER_ATTACHMENT_COLOR_ACCESS_EXT);
++        }
+         let subpasses = [subpass];
+         let dependencies = match self.inputs {
+             Some(_) => vec![dependency],
+@@ -279,6 +285,7 @@ impl Shape {
+         Ok(Arc::new(Object {
+             core: Arc::clone(core),
+             pass,
++            raster_order,
+         }))
+     }
+ }
+@@ -289,12 +296,20 @@ impl Shape {
+ pub(crate) struct Object {
+     core: Arc<Core>,
+     pass: vk::RenderPass,
++    /// iDroid: its subpass reads its input attachments in rasterization order.
++    raster_order: bool,
+ }
+ 
+ impl Object {
+     pub(crate) fn handle(&self) -> vk::RenderPass {
+         self.pass
+     }
++
++    /// iDroid: whether a pipeline made against it takes the rasterization-order blend flag,
++    /// which Vulkan allows only against a subpass made with the colour flag.
++    pub(crate) fn raster_order(&self) -> bool {
++        self.raster_order
++    }
+ }
+ 
+ impl Drop for Object {
 diff --git a/crates/metal2vulkan-runtime/src/submit.rs b/crates/metal2vulkan-runtime/src/submit.rs
 index 66108619bb8535f99482214ce4087aab59bd03ca..4e6038dd23655a1837c1c361910655fba000e345 100644
 --- a/crates/metal2vulkan-runtime/src/submit.rs
@@ -2037,7 +2157,7 @@ index 838a8c8dd1ad77731a35b5854613656691745334..1d369e79300b14655f8726e93fb983b3
              ),
          ]
 diff --git a/crates/metal2vulkan/src/lower/fragment/color.rs b/crates/metal2vulkan/src/lower/fragment/color.rs
-index 5e8a7a5ad142192542c45982b8524ace3c4eb94f..b6d04aeeb26d87ae263edbeabeee70cefb8d157a 100644
+index 5e8a7a5ad142192542c45982b8524ace3c4eb94f..efa941d738e688d10d73d351c5b26407770d3056 100644
 --- a/crates/metal2vulkan/src/lower/fragment/color.rs
 +++ b/crates/metal2vulkan/src/lower/fragment/color.rs
 @@ -33,12 +33,10 @@
@@ -2088,17 +2208,25 @@ index 5e8a7a5ad142192542c45982b8524ace3c4eb94f..b6d04aeeb26d87ae263edbeabeee70ce
  /// `FormatCause::TwoPlaneAlphaRead`): the second-plane array's elements are 2D views.
  fn extended_unorm_read(
      cx: &mut SelectCx<'_>,
-@@ -281,15 +279,24 @@ fn extended_unorm_read(
+@@ -281,15 +279,31 @@ fn extended_unorm_read(
          }));
      }
      let planes = crate::metal::format::second_plane(e.pixel_format).is_some();
 -    let plane = planes && form.lanes == 4 && reads_alpha_lane(cx, b.param);
 +    let mut plane = planes && form.lanes == 4 && reads_alpha_lane(cx, b.param);
++    let looped = VkFeature::AttachmentFeedbackLoopLayout;
++    if plane && idroid_alpha_opaque() && !cx.profile.fields().enabled.features.contains(&looped) {
++        // iDroid, opt-in (IDROID_ALPHA_OPAQUE=1, the app's files/gpu-effects on the Adreno 750):
++        // read the destination alpha as opaque wherever the feedback loop is missing, before the
++        // alpha-plane shadow (PR #12) or the 2D-array refusal below is tried, so that Core
++        // Animation's luma boost and backdrop passes build at the cost of their translucency.
++        plane = false;
++    }
      if plane && cx.inputs.arrayed_fetches.contains(&color) {
          let refused = Unsupported::format_use(FormatCause::TwoPlaneAlphaRead);
          return Err(refused.at_attachment(Attachment::Color(color)).into());
      }
-     let looped = VkFeature::AttachmentFeedbackLoopLayout;
+-    let looped = VkFeature::AttachmentFeedbackLoopLayout;
 -    if plane && !cx.profile.fields().enabled.features.contains(&looped) {
 -        let refused = Unsupported::needs(Feature::FramebufferFetch, Capability::Feature(looped));
 -        return Err(refused.at_attachment(Attachment::Color(color)).into());
@@ -2117,6 +2245,22 @@ index 5e8a7a5ad142192542c45982b8524ace3c4eb94f..b6d04aeeb26d87ae263edbeabeee70ce
      }
      cx.precision.insert(PrecisionNote::ExtendedRangeFetch);
      let io = &mut cx.families.stage_io.interface;
+@@ -297,6 +311,15 @@ fn extended_unorm_read(
+     Ok((fields, plane))
+ }
+ 
++/// iDroid: whether `IDROID_ALPHA_OPAQUE=1` is set in the host's environment (Android only),
++/// read once.
++fn idroid_alpha_opaque() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| {
++        cfg!(target_os = "android") && std::env::var("IDROID_ALPHA_OPAQUE").as_deref() == Ok("1")
++    })
++}
++
+ /// Whether the entry may use lane 3 (alpha) of the four-lane color input parameter `param`: any
+ /// use but an extract of a constant lane 0, 1 or 2, a shuffle that takes none of lane 3, or an
+ /// insert of another value over lane 3, of the parameter or of a value that carries it whole (a
 diff --git a/crates/metal2vulkan/src/lower/fragment/mod.rs b/crates/metal2vulkan/src/lower/fragment/mod.rs
 index ef4c699d4d927c5fd86d7d0c1180601b786ffbc3..a31c87cbb803401bc1760b4bdca266acdacd310f 100644
 --- a/crates/metal2vulkan/src/lower/fragment/mod.rs
