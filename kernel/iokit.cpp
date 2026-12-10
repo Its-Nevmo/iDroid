@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "battery.h"
+#include "commpage.h"
 #include "gpu.h"
 #include "hostlink.h"
 #include "iosurface.h"
@@ -1160,27 +1161,18 @@ HidService* hid_service_for_page(uint32_t page) {
   return nullptr;
 }
 
-uint64_t mach_time_now() {
-  uint64_t t, off;
-  asm volatile("isb; mrs %0, cntvct_el0" : "=r"(t));
-  memcpy(&off, reinterpret_cast<void*>(vm::kCommpage + 0x88), 8);
-  return t + off;
-}
-
 // The mach time of a moment of the host's monotonic clock, for an input event that says
 // when it happened (0, or a time that cannot be one: now). Never before the one given
 // last: an event queue's times do not go back. Lock held.
 uint64_t g_input_time = 0;
 uint64_t mach_time_of(uint64_t host_ns) {
-  uint64_t at = mach_time_now();
+  uint64_t at = commpage::absolute_time();
   if (host_ns) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     uint64_t now_ns = static_cast<uint64_t>(ts.tv_sec) * 1000000000ull + static_cast<uint64_t>(ts.tv_nsec);
-    uint64_t rate;
-    asm volatile("mrs %0, cntfrq_el0" : "=r"(rate));
     // An app that was held up hands on what it has late: a quarter of a second is believed.
-    if (host_ns <= now_ns && now_ns - host_ns < 250000000ull) at -= (now_ns - host_ns) * rate / 1000000000ull;
+    if (host_ns <= now_ns && now_ns - host_ns < 250000000ull) at -= (now_ns - host_ns) * commpage::kFrequency / 1000000000ull;
   }
   if (at < g_input_time) at = g_input_time;
   g_input_time = at;
@@ -1192,8 +1184,7 @@ uint64_t mach_time_of(uint64_t host_ns) {
 // millisecond of the one before, and the longest gap. Lock held.
 void touches_note(uint64_t arrived, uint64_t stamped) {
   static uint64_t since = 0, moves = 0, last[2], close[2], longest[2];
-  uint64_t rate;
-  asm volatile("mrs %0, cntfrq_el0" : "=r"(rate));
+  constexpr uint64_t rate = commpage::kFrequency;
   const uint64_t at[2] = {arrived, stamped};
   if (moves && arrived - last[0] > rate / 4) moves = 0;  // another touch: its first sample has no gap
   if (!moves) since = arrived, close[0] = close[1] = longest[0] = longest[1] = 0;
@@ -1306,7 +1297,7 @@ void touch_from_host(HidService& d, uint32_t finger, uint32_t phase, float x, fl
   } __attribute__((packed));
   Element q[6] = {};
   HidEventHeader head{};
-  const uint64_t arrived = mach_time_now();
+  const uint64_t arrived = commpage::absolute_time();
   head.timestamp = mach_time_of(time_ns);
   if (phase == 1 && log_on(Log::kFrames)) touches_note(arrived, head.timestamp);
   head.sender = g_nodes[d.node].id;
