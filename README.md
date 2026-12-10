@@ -311,6 +311,10 @@ as an alarm notification that opens iOS; while iOS runs, iOS's own alarm rings. 
 needs Android's "Alarms & reminders" permission for iDroid. "alarms" in `files/guest-off`
 switches it off. Experimental: not yet tested on a device.
 
+**Auto-Lock**: while iOS's screen is on, Android's stays on; when iOS turns its screen off
+(Auto-Lock, or the side button), Android's own screen timeout applies again instead of keeping
+a black screen lit. "autolock" in `files/guest-off` keeps the screen on whatever iOS does.
+
 **Haptics** are experimental: the speaker's driver also gives the audio server a haptic
 actuator, an output device named "Haptics" that is never a default. What is played to it is
 reduced to a strength per IO cycle and written to `/dev/idroid-haptic`; ikernel's haptic link

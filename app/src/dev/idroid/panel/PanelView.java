@@ -295,6 +295,23 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         panelOn = on;
         placeLayer();
         draw();
+        post(() -> keepScreenOn(on));
+    }
+
+    /**
+     * While iOS's screen is on, Android's stays on; when iOS turns its screen off (Auto-Lock,
+     * the side button), Android's own screen timeout applies again, so the phone does not light
+     * a black screen until its battery runs out. Off with "autolock" in files/guest-off (the
+     * screen then stays on whatever iOS does).
+     */
+    private void keepScreenOn(boolean on) {
+        if (!(getContext() instanceof Activity)) return;
+        Window w = ((Activity) getContext()).getWindow();
+        if (on || GuestFiles.isOff(new java.io.File(Kernel.home(getContext()), "root"), "autolock")) {
+            w.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        } else {
+            w.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
     }
 
     /**
