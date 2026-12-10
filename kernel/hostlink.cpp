@@ -618,7 +618,7 @@ void* camera_main(void* arg) {
         while (part.size() >= kCameraHeader) {
           uint32_t h[4];
           memcpy(h, part.data(), sizeof h);
-          if (h[0] != kCameraFrame || h[3] != kCameraNV12 || h[1] == 0 || h[2] == 0 || h[1] > kCameraMaxSide ||
+          if (h[0] != kCameraFrame || (h[3] & 0xff) != kCameraNV12 || h[1] == 0 || h[2] == 0 || h[1] > kCameraMaxSide ||
               h[2] > kCameraMaxSide || (h[1] | h[2]) & 1) {
             logf("ikernel: camera: bad frame header from the client (%08x %u %u %u)", h[0], h[1], h[2], h[3]);
             drop_client();
