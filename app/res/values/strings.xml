@@ -111,6 +111,7 @@
     <string name="ios_notification_channel">iOS notifications</string>
     <string name="ios_alarm_channel">iOS alarms</string>
     <string name="ios_alarm_title">iOS alarm</string>
+    <string name="ios_timer_title">iOS timer</string>
     <string name="ios_alarm_text">Tap to open iOS</string>
     <string name="ios_media_channel">iOS now playing</string>
     <string name="media_previous">Previous</string>
