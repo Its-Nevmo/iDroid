@@ -283,6 +283,14 @@ changed on Android is handed over as a vCard as the app shows (`ContactsSync`), 
 before. Nothing is deleted on either side. "contacts" in `files/guest-off` switches it off.
 Experimental: not yet tested on a device.
 
+**Calendar** events go from Android to iOS: with the calendar permission, each event added or
+changed on Android (recurring ones, and others from the last 30 days on) is handed over as the
+app shows (`CalendarSync`), and the `calendar` module of `idroid-hostd` saves it to a calendar
+named "Android" in iOS's Calendar, replacing what it made of it before; an event deleted on
+Android is removed there. Repeats keep their frequency, interval, end and weekdays; other
+RRULE parts are dropped. Nothing made on iOS is touched. "calendar" in `files/guest-off`
+switches it off. Experimental: not yet tested on a device.
+
 **Haptics** are experimental: the speaker's driver also gives the audio server a haptic
 actuator, an output device named "Haptics" that is never a default. What is played to it is
 reduced to a strength per IO cycle and written to `/dev/idroid-haptic`; ikernel's haptic link
