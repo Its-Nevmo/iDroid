@@ -15,7 +15,7 @@ codesign -f -s - "$O/idroid-camprobe"
 xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=27.0 -O1 -Wall -fobjc-arc -dynamiclib \
   -install_name /usr/lib/idroid/libidroidcam.dylib \
   -framework Foundation -framework AVFoundation -framework CoreMedia -framework CoreVideo -framework QuartzCore \
-  -framework CoreGraphics -framework ImageIO \
+  -framework CoreGraphics -framework ImageIO -framework AudioToolbox \
   guest/camera/idroid-camshim.m -o "$O/libidroidcam.dylib"
 codesign -f -s - "$O/libidroidcam.dylib"
 ls -l "$O/idroid-camprobe" "$O/libidroidcam.dylib"

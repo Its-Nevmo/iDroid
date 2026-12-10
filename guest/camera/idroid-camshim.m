@@ -14,16 +14,23 @@
 //   - hands each frame, as an IOSurface-backed NV12 CVPixelBuffer in a CMSampleBuffer, to
 //     every AVCaptureVideoDataOutput delegate of the session, on its queue, and shows it in
 //     every AVCaptureVideoPreviewLayer of the session.
+//   - answers an audio device lookup that finds nothing with a microphone of its own, whose
+//     input in the session gives movie files a sound track (an AudioQueue on the default
+//     input: this phone's microphone through the audio server);
+//   - tells the app, as AVFoundation does (a runtime error, access denied), when Android
+//     refuses the camera: the permission refused, or no such camera;
 //   - answers AVCapturePhotoOutput's capturePhotoWithSettings:delegate: on such a session
 //     with the latest frame, upright, as a JPEG photo.
 // Preview layers show the frames turned upright (and mirrored for the front camera); the
-// sample buffers stay in the sensor's orientation, as an iPhone's do. Movie files and the
-// device's controls (focus, exposure, zoom, torch) are not answered: those calls reach
-// AVFoundation as before.
+// sample buffers stay in the sensor's orientation, as an iPhone's do. AVCaptureMovieFileOutput
+// records H.264 (with AAC sound where the session has the microphone); zoom and the focus
+// point reach Android's camera. Exposure and white balance controls, torch and flash are not
+// answered: those calls reach AVFoundation as before.
 //
 // Everything here is looked up at run time: a firmware whose AVFoundation differs gets a log
 // line in the app's stderr and the app as it was, not a crash.
 #import <AVFoundation/AVFoundation.h>
+#import <AudioToolbox/AudioToolbox.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
 #import <Foundation/Foundation.h>
@@ -32,6 +39,7 @@
 #include <math.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <mach/mach_time.h>
 #include <objc/runtime.h>
 #include <poll.h>
 #include <pthread.h>
@@ -42,6 +50,7 @@
 
 static const char kDevice[] = "/dev/idroid-camera";
 static const uint32_t kFrameMagic = 0x46434449;  // 'IDCF'
+static const uint32_t kRefusedMagic = 0x44434449;  // 'IDCD'
 static const size_t kChunk = 32768;              // kCameraChunk
 
 static void say(NSString* what) { fprintf(stderr, "idroid-camshim: %s\n", what.UTF8String); }
@@ -52,6 +61,7 @@ static void say(NSString* what) { fprintf(stderr, "idroid-camshim: %s\n", what.U
 // +alloc alone (no initializer runs) and answer what apps ask of a camera.
 @interface IDroidCaptureDevice : AVCaptureDevice
 @property(nonatomic) AVCaptureDevicePosition idroidPosition;
+@property(nonatomic) BOOL idroidMicrophone;  // the microphone, for movie files' sound
 @property(atomic) CGFloat idroidZoom;
 @property(atomic) CGPoint idroidFocusPoint, idroidExposurePoint;
 @property(atomic) AVCaptureFocusMode idroidFocusMode;
@@ -62,15 +72,21 @@ static const CGFloat kMaxZoom = 10;
 
 @implementation IDroidCaptureDevice
 - (NSString*)uniqueID {
+  if (self.idroidMicrophone) return @"dev.idroid.microphone";
   return self.idroidPosition == AVCaptureDevicePositionFront ? @"dev.idroid.camera.front" : @"dev.idroid.camera.back";
 }
 - (NSString*)modelID { return @"iDroid Camera"; }
 - (NSString*)localizedName {
+  if (self.idroidMicrophone) return @"iPhone Microphone";
   return self.idroidPosition == AVCaptureDevicePositionFront ? @"Front Camera" : @"Back Camera";
 }
 - (AVCaptureDevicePosition)position { return self.idroidPosition; }
-- (AVCaptureDeviceType)deviceType { return AVCaptureDeviceTypeBuiltInWideAngleCamera; }
-- (BOOL)hasMediaType:(AVMediaType)mediaType { return [mediaType isEqualToString:AVMediaTypeVideo]; }
+- (AVCaptureDeviceType)deviceType {
+  return self.idroidMicrophone ? AVCaptureDeviceTypeMicrophone : AVCaptureDeviceTypeBuiltInWideAngleCamera;
+}
+- (BOOL)hasMediaType:(AVMediaType)mediaType {
+  return [mediaType isEqualToString:self.idroidMicrophone ? AVMediaTypeAudio : AVMediaTypeVideo];
+}
 - (BOOL)isConnected { return YES; }
 - (BOOL)isSuspended { return NO; }
 - (BOOL)hasTorch { return NO; }
@@ -139,6 +155,23 @@ static NSArray* all_devices(void) {
   return @[ device_at(AVCaptureDevicePositionBack), device_at(AVCaptureDevicePositionFront) ];
 }
 
+static IDroidCaptureDevice* microphone(void) {
+  static IDroidCaptureDevice* mic;
+  @synchronized([IDroidCaptureDevice class]) {
+    if (!mic) {
+      mic = [IDroidCaptureDevice alloc];
+      mic.idroidMicrophone = YES;
+      mic.idroidPosition = AVCaptureDevicePositionUnspecified;
+      mic.idroidZoom = 1;
+    }
+    return mic;
+  }
+}
+
+// Why Android gave no camera (kernel/hostlink.h 'IDCD'): 0 none, 1 no permission, 2 no such
+// camera. Access is reported denied after a 1, for the rest of the process.
+static volatile int g_refused;
+
 // ---- the input ----
 
 @interface IDroidDeviceInput : AVCaptureDeviceInput
@@ -160,6 +193,7 @@ static IDroidDeviceInput* input_for(IDroidCaptureDevice* device) {
 
 @interface IDroidSessionState : NSObject
 @property(nonatomic, strong) IDroidDeviceInput* input;
+@property(nonatomic, strong) IDroidDeviceInput* audioInput;  // the shim's microphone, for movie files
 @property(nonatomic, strong) NSMutableArray* outputs;       // AVCaptureVideoDataOutput
 @property(nonatomic, strong) NSHashTable* previewLayers;    // AVCaptureVideoPreviewLayer, weak
 @property(nonatomic, strong) NSMutableArray* photoOutputs;  // AVCapturePhotoOutput
@@ -211,7 +245,9 @@ static IDroidSessionState* state_of(id session, BOOL make) {
 // ---- movie files ----
 
 // One AVCaptureMovieFileOutput recording: the frames, as H.264, into the file the app named,
-// through AVAssetWriter. Video only: the microphone is not recorded here.
+// through AVAssetWriter, and, where the session has the shim's microphone, the sound as AAC
+// from an AudioQueue on the default input (the audio server's Microphone device, which is
+// this phone's microphone: guest/audio, kernel/hostlink.h).
 @interface IDroidRecorder : NSObject
 @property(nonatomic, strong) AVAssetWriter* writer;
 @property(nonatomic, strong) AVAssetWriterInput* input;
@@ -222,6 +258,11 @@ static IDroidSessionState* state_of(id session, BOOL make) {
 @property(nonatomic, strong) dispatch_queue_t queue;
 @property(nonatomic) CMTime first, last;
 @property(nonatomic) BOOL started, stopping;
+@property(nonatomic) BOOL withAudio;              // the session has the shim's microphone
+@property(nonatomic, strong) AVAssetWriterInput* audio;
+@property(nonatomic) uint64_t hostAtFirst;        // mach_absolute_time at the first frame
+@property(nonatomic) AudioQueueRef queueRef;      // the microphone's queue while recording
+@property(nonatomic) CMAudioFormatDescriptionRef audioFormat;
 @end
 
 @implementation IDroidRecorder
@@ -256,9 +297,22 @@ static void record_frame(AVCaptureMovieFileOutput* output, IDroidRecorder* r, CV
       return;
     }
     [r.writer addInput:r.input];
+    if (r.withAudio) {
+      NSDictionary* aac = @{AVFormatIDKey : @(kAudioFormatMPEG4AAC), AVSampleRateKey : @48000,
+                            AVNumberOfChannelsKey : @1, AVEncoderBitRateKey : @96000};
+      AVAssetWriterInput* a = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeAudio outputSettings:aac];
+      a.expectsMediaDataInRealTime = YES;
+      if ([r.writer canAddInput:a]) {
+        [r.writer addInput:a];
+        r.audio = a;
+      } else {
+        say(@"movie: no sound track (the writer refused it)");
+      }
+    }
     [r.writer startWriting];
     [r.writer startSessionAtSourceTime:t];
     r.first = t;
+    r.hostAtFirst = mach_absolute_time();
     r.started = YES;
     id<AVCaptureFileOutputRecordingDelegate> d = r.delegate;
     NSURL* url = r.url;
@@ -270,9 +324,89 @@ static void record_frame(AVCaptureMovieFileOutput* output, IDroidRecorder* r, CV
   if (r.input.readyForMoreMediaData && [r.adaptor appendPixelBuffer:pb withPresentationTime:t]) r.last = t;
 }
 
+static const UInt32 kMicRate = 48000, kMicFrames = 1024;  // a buffer: about 21 ms
+
+static uint64_t host_to_ns(uint64_t t) {
+  static mach_timebase_info_data_t tb;
+  if (!tb.denom) mach_timebase_info(&tb);
+  return t * tb.numer / tb.denom;
+}
+
+// A microphone buffer to the recording (on its queue), timed against the first frame.
+static void record_sound(IDroidRecorder* r, NSData* pcm, uint64_t host) {
+  if (!r.started || r.stopping || !r.audio || !r.audio.readyForMoreMediaData || !r.audioFormat) return;
+  if (host < r.hostAtFirst) return;  // before the movie starts
+  CMTime pts = CMTimeAdd(r.first, CMTimeMake((int64_t)host_to_ns(host - r.hostAtFirst), 1000000000));
+  CMBlockBufferRef block = NULL;
+  if (CMBlockBufferCreateWithMemoryBlock(kCFAllocatorDefault, NULL, pcm.length, kCFAllocatorDefault, NULL, 0,
+                                         pcm.length, 0, &block) != noErr)
+    return;
+  CMBlockBufferReplaceDataBytes(pcm.bytes, block, 0, pcm.length);
+  CMSampleBufferRef sb = NULL;
+  if (CMAudioSampleBufferCreateReadyWithPacketDescriptions(kCFAllocatorDefault, block, r.audioFormat,
+                                                           (CMItemCount)(pcm.length / 2), pts, NULL, &sb) == noErr) {
+    [r.audio appendSampleBuffer:sb];
+    CFRelease(sb);
+  }
+  CFRelease(block);
+}
+
+static void mic_callback(void* user, AudioQueueRef q, AudioQueueBufferRef buf, const AudioTimeStamp* start,
+                         UInt32 npackets, const AudioStreamPacketDescription* desc) {
+  IDroidRecorder* r = (__bridge IDroidRecorder*)user;
+  if (buf->mAudioDataByteSize && !r.stopping) {
+    uint64_t host = start && (start->mFlags & kAudioTimeStampHostTimeValid) ? start->mHostTime : mach_absolute_time();
+    NSData* pcm = [NSData dataWithBytes:buf->mAudioData length:buf->mAudioDataByteSize];
+    dispatch_async(r.queue, ^{ record_sound(r, pcm, host); });
+  }
+  if (!r.stopping) AudioQueueEnqueueBuffer(q, buf, 0, NULL);
+}
+
+// The microphone on, for the recording: 48 kHz mono 16-bit. Without it, a movie has no sound.
+static void start_sound(IDroidRecorder* r) {
+  AudioStreamBasicDescription f = {0};
+  f.mSampleRate = kMicRate;
+  f.mFormatID = kAudioFormatLinearPCM;
+  f.mFormatFlags = kLinearPCMFormatFlagIsSignedInteger | kLinearPCMFormatFlagIsPacked;
+  f.mChannelsPerFrame = 1;
+  f.mBitsPerChannel = 16;
+  f.mBytesPerFrame = f.mBytesPerPacket = 2;
+  f.mFramesPerPacket = 1;
+  CMAudioFormatDescriptionRef fmt = NULL;
+  if (CMAudioFormatDescriptionCreate(kCFAllocatorDefault, &f, 0, NULL, 0, NULL, NULL, &fmt) != noErr) return;
+  r.audioFormat = fmt;
+  AudioQueueRef q = NULL;
+  // The queue's callbacks hold the recorder through r.queue's blocks; the recorder outlives the
+  // queue (stop_sound disposes of it before the recording ends).
+  OSStatus e = AudioQueueNewInput(&f, mic_callback, (__bridge void*)r, NULL, NULL, 0, &q);
+  if (e != noErr) {
+    say([NSString stringWithFormat:@"movie: no microphone (AudioQueueNewInput %d): no sound track", (int)e]);
+    return;
+  }
+  for (int i = 0; i < 4; ++i) {
+    AudioQueueBufferRef b = NULL;
+    if (AudioQueueAllocateBuffer(q, kMicFrames * 2, &b) == noErr) AudioQueueEnqueueBuffer(q, b, 0, NULL);
+  }
+  if ((e = AudioQueueStart(q, NULL)) != noErr) {
+    say([NSString stringWithFormat:@"movie: the microphone did not start (%d): no sound track", (int)e]);
+    AudioQueueDispose(q, true);
+    return;
+  }
+  r.queueRef = q;
+}
+
+static void stop_sound(IDroidRecorder* r) {
+  if (r.queueRef) {
+    AudioQueueStop(r.queueRef, true);
+    AudioQueueDispose(r.queueRef, true);
+    r.queueRef = NULL;
+  }
+}
+
 // Ends the recording (on its queue) and tells the delegate, with an error where nothing was written.
 static void finish_recording(AVCaptureMovieFileOutput* output, IDroidRecorder* r) {
   r.stopping = YES;  // where nothing came, or the writer could not start, the delegate gets an error
+  stop_sound(r);
   void (^tell)(NSError*) = ^(NSError* error) {
     id<AVCaptureFileOutputRecordingDelegate> d = r.delegate;
     NSURL* url = r.url;
@@ -282,11 +416,20 @@ static void finish_recording(AVCaptureMovieFileOutput* output, IDroidRecorder* r
     });
   };
   if (!r.started) {
+    if (r.audioFormat) {
+      CFRelease(r.audioFormat);
+      r.audioFormat = NULL;
+    }
     tell([NSError errorWithDomain:AVFoundationErrorDomain code:AVErrorNoDataCaptured userInfo:nil]);
     return;
   }
   [r.input markAsFinished];
+  [r.audio markAsFinished];
   [r.writer finishWritingWithCompletionHandler:^{
+    if (r.audioFormat) {
+      CFRelease(r.audioFormat);
+      r.audioFormat = NULL;
+    }
     tell(r.writer.status == AVAssetWriterStatusCompleted ? nil : r.writer.error);
   }];
 }
@@ -494,6 +637,19 @@ static void deliver(IDroidSessionState* st, const uint8_t* nv12, uint32_t w, uin
   if (ignored) CFRelease(ignored);
 }
 
+// The session's runtime error, as AVFoundation posts one, for a camera that cannot be had:
+// no Android permission (AVErrorApplicationIsNotAuthorizedToUseDevice) or none at all.
+static void refused(id session, uint32_t why) {
+  NSInteger code = why == 1 ? AVErrorApplicationIsNotAuthorizedToUseDevice : AVErrorDeviceNotConnected;
+  say(why == 1 ? @"Android refused the camera (no permission)" : @"Android has no such camera");
+  NSError* error = [NSError errorWithDomain:AVFoundationErrorDomain code:code userInfo:nil];
+  dispatch_async(dispatch_get_main_queue(), ^{
+    [[NSNotificationCenter defaultCenter] postNotificationName:AVCaptureSessionRuntimeErrorNotification
+                                                        object:session
+                                                      userInfo:@{AVCaptureSessionErrorKey : error}];
+  });
+}
+
 // The session's reader: frames from the device until the session stops.
 static void* reader_main(void* arg) {
   id session = (__bridge_transfer id)arg;
@@ -516,7 +672,17 @@ static void* reader_main(void* arg) {
     }
     uint32_t magic = 0;
     if (r == 24) memcpy(&magic, rec, 4);
+    if (r == 24 && magic == kRefusedMagic) {  // Android gives no camera: the app hears it, once
+      uint32_t why;
+      memcpy(&why, rec + 4, 4);
+      BOOL first = g_refused == 0;
+      g_refused = (int)why;
+      if (first) refused(session, why);
+      in_frame = NO;
+      continue;
+    }
     if (r == 24 && magic == kFrameMagic) {
+      g_refused = 0;  // frames again (the permission granted since): access is as before
       memcpy(&w, rec + 4, 4);
       memcpy(&h, rec + 8, 4);
       memcpy(&flags, rec + 12, 4);
@@ -572,6 +738,7 @@ static BOOL start_reading(id session, IDroidSessionState* st) {
   int fd = open(kDevice, O_RDWR);
   if (fd < 0) {
     say([NSString stringWithFormat:@"cannot open %s: errno %d", kDevice, errno]);
+    refused(session, 2);
     return NO;
   }
   BOOL front = st.input.idroidDevice.idroidPosition == AVCaptureDevicePositionFront;
@@ -736,7 +903,9 @@ static void install(void) {
   Class D = [AVCaptureDevice class];
   __block IMP o_default = replace(D, @selector(defaultDeviceWithMediaType:), ^id(id cls, AVMediaType type) {
     id real = o_default ? ((id(*)(id, SEL, AVMediaType))o_default)(cls, @selector(defaultDeviceWithMediaType:), type) : nil;
-    if (real || ![type isEqualToString:AVMediaTypeVideo]) return real;
+    if (real) return real;
+    if ([type isEqualToString:AVMediaTypeAudio]) return microphone();
+    if (![type isEqualToString:AVMediaTypeVideo]) return nil;
     return device_at(g_default_position);
   }, YES);
   __block IMP o_typed = replace(D, @selector(defaultDeviceWithDeviceType:mediaType:position:),
@@ -744,20 +913,33 @@ static void install(void) {
         id real = o_typed ? ((id(*)(id, SEL, id, id, NSInteger))o_typed)(
                                 cls, @selector(defaultDeviceWithDeviceType:mediaType:position:), dt, type, pos)
                           : nil;
-        if (real || (type && ![type isEqualToString:AVMediaTypeVideo])) return real;
+        if (real) return real;
+        if ([type isEqualToString:AVMediaTypeAudio]) return microphone();
+        if (type && ![type isEqualToString:AVMediaTypeVideo]) return nil;
         return device_at(pos == AVCaptureDevicePositionFront ? pos : AVCaptureDevicePositionBack);
       }, YES);
   __block IMP o_with_id = replace(D, @selector(deviceWithUniqueID:), ^id(id cls, NSString* uid) {
-    for (IDroidCaptureDevice* d in all_devices())
+    for (IDroidCaptureDevice* d in [all_devices() arrayByAddingObject:microphone()])
       if ([d.uniqueID isEqualToString:uid]) return d;
     return o_with_id ? ((id(*)(id, SEL, id))o_with_id)(cls, @selector(deviceWithUniqueID:), uid) : nil;
   }, YES);
-  replace(D, @selector(authorizationStatusForMediaType:), ^NSInteger(id cls, AVMediaType type) {
-    return AVAuthorizationStatusAuthorized;  // Android's permission is the one asked, by the app
+  // Android's permission is the one asked, by the app, when a session first starts: granted
+  // until Android has said no (g_refused), denied after.
+  // The microphone stays iOS's own question (TCC), which the AudioQueue of a recording needs.
+  __block IMP o_status = replace(D, @selector(authorizationStatusForMediaType:), ^NSInteger(id cls, AVMediaType type) {
+    if (![type isEqualToString:AVMediaTypeVideo] && o_status)
+      return ((NSInteger(*)(id, SEL, id))o_status)(cls, @selector(authorizationStatusForMediaType:), type);
+    return g_refused == 1 ? AVAuthorizationStatusDenied : AVAuthorizationStatusAuthorized;
   }, YES);
-  replace(D, @selector(requestAccessForMediaType:completionHandler:), ^(id cls, AVMediaType type, void (^done)(BOOL)) {
-    if (done) dispatch_async(dispatch_get_global_queue(0, 0), ^{ done(YES); });
-  }, YES);
+  __block IMP o_request = replace(D, @selector(requestAccessForMediaType:completionHandler:),
+      ^(id cls, AVMediaType type, void (^done)(BOOL)) {
+        if (![type isEqualToString:AVMediaTypeVideo] && o_request) {
+          ((void (*)(id, SEL, id, id))o_request)(cls, @selector(requestAccessForMediaType:completionHandler:), type, done);
+          return;
+        }
+        BOOL granted = g_refused != 1;
+        if (done) dispatch_async(dispatch_get_global_queue(0, 0), ^{ done(granted); });
+      }, YES);
 
   Class DS = NSClassFromString(@"AVCaptureDeviceDiscoverySession");
   __block IMP o_devices = replace(DS, @selector(devices), ^NSArray*(id self) {
@@ -794,7 +976,9 @@ static void install(void) {
   }, NO);
   __block IMP o_add_in = replace(S, @selector(addInput:), ^(id self, AVCaptureInput* in) {
     if ([in isKindOfClass:[IDroidDeviceInput class]]) {
-      state_of(self, YES).input = (IDroidDeviceInput*)in;
+      IDroidDeviceInput* mine = (IDroidDeviceInput*)in;
+      if (mine.idroidDevice.idroidMicrophone) state_of(self, YES).audioInput = mine;
+      else state_of(self, YES).input = mine;
       return;
     }
     if (o_add_in) ((void (*)(id, SEL, id))o_add_in)(self, @selector(addInput:), in);
@@ -806,12 +990,18 @@ static void install(void) {
       st.input = nil;
       return;
     }
+    if (st && st.audioInput == in) {
+      st.audioInput = nil;
+      return;
+    }
     if (o_rm_in) ((void (*)(id, SEL, id))o_rm_in)(self, @selector(removeInput:), in);
   }, NO);
   __block IMP o_inputs = replace(S, @selector(inputs), ^NSArray*(id self) {
     NSArray* real = o_inputs ? ((id(*)(id, SEL))o_inputs)(self, @selector(inputs)) : @[];
     IDroidSessionState* st = state_of(self, NO);
-    return st.input ? [real arrayByAddingObject:st.input] : real;
+    if (st.input) real = [real arrayByAddingObject:st.input];
+    if (st.audioInput) real = [real arrayByAddingObject:st.audioInput];
+    return real;
   }, NO);
   __block IMP o_can_out = replace(S, @selector(canAddOutput:), ^BOOL(id self, AVCaptureOutput* out) {
     if ([out isKindOfClass:[AVCaptureVideoDataOutput class]]) return YES;
@@ -913,7 +1103,9 @@ static void install(void) {
         r.delegate = d;
         r.strongDelegate = d;
         r.queue = dispatch_queue_create("dev.idroid.camshim.movie", NULL);
+        r.withAudio = st.audioInput != nil;
         objc_setAssociatedObject(self, kRecorderKey, r, OBJC_ASSOCIATION_RETAIN);
+        if (r.withAudio) start_sound(r);
       }, NO);
   __block IMP o_stop_rec = replace(M, @selector(stopRecording), ^(id self) {
     IDroidRecorder* r = objc_getAssociatedObject(self, kRecorderKey);

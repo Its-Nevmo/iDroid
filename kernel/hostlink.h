@@ -71,6 +71,9 @@
 // the sensor gives it; -1: none, the camera's own continuous focus). The client gets each
 // change, and the current one as it connects, as u32 'IDCZ', f32 zoom, f32 x, f32 y, u32 0,
 // u32 0.
+// A client that cannot give the camera asked for says so instead of sending frames: u32
+// 'IDCD', u32 why (1: no permission, 2: no such camera), 16 bytes of 0. The guest reads it as
+// a 24-byte record, as it reads a frame's header.
 //
 // The vibrator ends at a fifth socket, on the port after the camera's. The audio driver in
 // the guest (guest/audio) opens /dev/idroid-haptic and writes 16-byte records to it, u32
