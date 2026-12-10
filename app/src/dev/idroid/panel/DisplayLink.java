@@ -48,7 +48,18 @@ final class DisplayLink {
         if (LOADED) setFrameRate(hz);
     }
 
+    /**
+     * Whether a frame's release fence is waited for in the app before the host hears of the
+     * release (true: as before; files/guest-off "display-fence"), rather than handed to the
+     * host with it, whose GPU then waits for it and no thread here does.
+     */
+    static void waitRelease(boolean wait) {
+        if (LOADED) setWaitRelease(wait);
+    }
+
     private static native void setSurface(Surface surface);
+
+    private static native void setWaitRelease(boolean wait);
 
     private static native void setFrameRate(float hz);
 
