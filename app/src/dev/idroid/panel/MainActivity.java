@@ -27,6 +27,8 @@ public final class MainActivity extends Activity {
     private AudioLink sound;
     private PanelView panel;
     private HomeReady homeReady;
+    private Location location;
+    private boolean askedLocation;  // once a showing: a refusal is not asked again until the next
 
     /** The phone's battery is this device's: each change goes to iOS over the panel link. */
     private final BroadcastReceiver battery = new BroadcastReceiver() {
@@ -69,6 +71,7 @@ public final class MainActivity extends Activity {
         link = new PanelLink(panel);
         panel.setLink(link);
         homeReady = new HomeReady(this, panel);
+        location = new Location(this);
         android.widget.FrameLayout root = new android.widget.FrameLayout(this);
         root.setBackgroundColor(0xff000000);
         root.addView(panel);
@@ -192,10 +195,26 @@ public final class MainActivity extends Activity {
         registerReceiver(battery, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
         sound = new AudioLink();
         sound.start();
+        if (Location.permitted(this)) {
+            location.start(this);
+        } else if (!askedLocation) {  // iOS's apps get this device's location (Location)
+            askedLocation = true;
+            requestPermissions(new String[] {android.Manifest.permission.ACCESS_FINE_LOCATION,
+                    android.Manifest.permission.ACCESS_COARSE_LOCATION}, LOCATION_REQUEST);
+        }
+    }
+
+    private static final int LOCATION_REQUEST = 1;
+
+    @Override
+    public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        if (request == LOCATION_REQUEST && Location.permitted(this)) location.start(this);
     }
 
     @Override
     protected void onStop() {
+        location.stop();
         unregisterReceiver(battery);
         sound.stop();
         link.stop();
