@@ -25,6 +25,7 @@ import android.window.OnBackInvokedDispatcher;
 public final class MainActivity extends Activity {
     private PanelLink link;
     private AudioLink sound;
+    private MicLink mic;
     private PanelView panel;
     private HomeReady homeReady;
     private Location location;
@@ -195,14 +196,24 @@ public final class MainActivity extends Activity {
         registerReceiver(battery, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
         sound = new AudioLink();
         sound.start();
-        if (Location.permitted(this)) {
-            location.start(this);
-        } else if (!askedLocation) {  // iOS's apps get this device's location (Location)
+        mic = new MicLink(this);  // records only while iOS takes input, and only if permitted
+        mic.start();
+        if (Location.permitted(this)) location.start(this);
+        // Asked once a showing, together: a refusal is not asked again until the next.
+        java.util.ArrayList<String> ask = new java.util.ArrayList<>();
+        if (!Location.permitted(this) && !askedLocation) {  // iOS's apps get this device's location (Location)
             askedLocation = true;
-            requestPermissions(new String[] {android.Manifest.permission.ACCESS_FINE_LOCATION,
-                    android.Manifest.permission.ACCESS_COARSE_LOCATION}, LOCATION_REQUEST);
+            ask.add(android.Manifest.permission.ACCESS_FINE_LOCATION);
+            ask.add(android.Manifest.permission.ACCESS_COARSE_LOCATION);
         }
+        if (!MicLink.permitted(this) && !askedMic) {  // and its microphone (MicLink)
+            askedMic = true;
+            ask.add(android.Manifest.permission.RECORD_AUDIO);
+        }
+        if (!ask.isEmpty()) requestPermissions(ask.toArray(new String[0]), LOCATION_REQUEST);
     }
+
+    private boolean askedMic;
 
     private static final int LOCATION_REQUEST = 1;
 
@@ -216,6 +227,7 @@ public final class MainActivity extends Activity {
     protected void onStop() {
         location.stop();
         unregisterReceiver(battery);
+        mic.stop();
         sound.stop();
         link.stop();
         homeReady.stop();

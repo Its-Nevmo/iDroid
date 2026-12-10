@@ -36,6 +36,15 @@
 // there is sound. The process that opens the device (audiomxd) serves the socket: a client
 // gets the 16 bytes, then the samples as they are played. One that does not keep up loses
 // whole cycles, never part of one.
+//
+// The microphone ends at a third socket, on the port after the speaker's. The same driver
+// opens /dev/idroid-mic and writes one-byte records to it: 1 when the audio server starts
+// taking input from the microphone, 0 when it stops. The socket's client gets each change as
+// u32 'IDMC', u32 on (and the current state as it connects); while on, it sends what this
+// device's microphone hears as kMicRate Hz, kMicChannels-channel, 16-bit little-endian PCM,
+// with no header. The guest reads it from the device in records of kMicRecordBytes; one the
+// guest has no room for is lost. The process that opens the device (audiomxd) serves the
+// socket.
 #pragma once
 #include <cstdint>
 
@@ -91,5 +100,12 @@ void changed(bool shown_by_host = false);
 // O_CLOEXEC if asked. Writes never wait. -1 with errno on failure.
 inline constexpr char kAudioDevice[] = "/dev/idroid-audio";
 int audio_open(bool cloexec);
+
+// Opens the microphone (kMicDevice in devfs): records of samples to read, and the on/off
+// records to write. Neither waits. -1 with errno on failure.
+inline constexpr char kMicDevice[] = "/dev/idroid-mic";
+inline constexpr uint32_t kMicRate = 48000, kMicChannels = 2;
+inline constexpr uint32_t kMicRecordBytes = kMicRate / 100 * kMicChannels * 2;  // 10 ms
+int mic_open(bool cloexec);
 
 }  // namespace idroid::hostlink
