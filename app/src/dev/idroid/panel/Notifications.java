@@ -77,7 +77,7 @@ final class Notifications implements HostBridge.Handler {
             if (f[2].equals("remove")) {
                 nm.cancel(id);
             } else if (f[2].equals("post") && !shown && permitted(context)) {
-                post(nm, id, unescape(f[5]), unescape(f[6]), unescape(f[7]), unescape(f[8]));
+                post(nm, id, f[4], unescape(f[5]), unescape(f[6]), unescape(f[7]), unescape(f[8]));
             }
         }
         if (newest != seq) {
@@ -86,12 +86,17 @@ final class Notifications implements HostBridge.Handler {
         }
     }
 
-    private void post(NotificationManager nm, int id, String app, String title, String subtitle, String message) {
+    private void post(NotificationManager nm, int id, String section, String app, String title, String subtitle, String message) {
         nm.createNotificationChannel(new NotificationChannel(CHANNEL, context.getString(R.string.ios_notification_channel),
                 NotificationManager.IMPORTANCE_HIGH));
-        PendingIntent open = PendingIntent.getActivity(context, 0, new Intent(context, MainActivity.class)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP),
-                PendingIntent.FLAG_IMMUTABLE);
+        // A tap opens the app it is from (IosApps), or iOS as it is where that is off.
+        Intent target = IosApps.off(context) || section.isEmpty()
+                ? new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                : new Intent(context, IosApps.Launch.class).setAction(Intent.ACTION_VIEW)
+                        .putExtra(IosApps.EXTRA_BUNDLE, section).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        PendingIntent open = PendingIntent.getActivity(context, id, target,
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        android.graphics.Bitmap icon = section.isEmpty() ? null : IosApps.icon(context, section);
         String head = !title.isEmpty() ? title : app;
         String body = subtitle.isEmpty() ? message : message.isEmpty() ? subtitle : subtitle + "\n" + message;
         Notification n = new Notification.Builder(context, CHANNEL)
@@ -102,6 +107,8 @@ final class Notifications implements HostBridge.Handler {
                 .setStyle(new Notification.BigTextStyle().bigText(body))
                 .setAutoCancel(true)
                 .setContentIntent(open)
+                .setGroup(section.isEmpty() ? null : "ios:" + section)
+                .setLargeIcon(icon)
                 .build();
         nm.notify(id, n);
     }
