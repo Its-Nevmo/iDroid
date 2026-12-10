@@ -128,6 +128,7 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[i], "--gpu") && i + 1 < argc) gpu_host = argv[++i];
     else if (!strcmp(argv[i], "--gpu-not") && i + 1 < argc) gpu::keep_from(argv[++i]);
     else if (!strcmp(argv[i], "--scratch") && i + 1 < argc) scratch = argv[++i];
+    else if (!strcmp(argv[i], "--no-qos-nice")) threads::g_qos_nice = false;
     else if (!strcmp(argv[i], "--no-motion")) iokit::g_motion_enabled = false;
     else if (!strcmp(argv[i], "--no-rotation")) iokit::g_rotation_enabled = false;
     else if (!strcmp(argv[i], "--camera-apps") && i + 1 < argc)
@@ -141,6 +142,7 @@ int main(int argc, char** argv) {
   snprintf(g_exe_path, sizeof g_exe_path, "%s", program);
 
   log_init();
+  threads::qos_nice_init();
   if (scratch) path::set_shm_parent(scratch);
   path::set_root(root);
   {
