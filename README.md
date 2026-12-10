@@ -325,6 +325,11 @@ app opens straight into it, booting iOS first if need be. The three opened last 
 long-press menu too. "apps" in `files/guest-off` switches it off. Experimental: not yet tested
 on a device.
 
+**Send to Android**: iOS's Files app gets a folder "Send to Android" in On My iPhone. A file
+saved or moved there (Share > Save to Files, from any iOS app) is moved to Android's
+`Download/iOS` folder, with a notification that opens it. "sendtoandroid" in `files/guest-off`
+switches it off. Experimental: not yet tested on a device.
+
 **Haptics** are experimental: the speaker's driver also gives the audio server a haptic
 actuator, an output device named "Haptics" that is never a default. What is played to it is
 reduced to a strength per IO cycle and written to `/dev/idroid-haptic`; ikernel's haptic link

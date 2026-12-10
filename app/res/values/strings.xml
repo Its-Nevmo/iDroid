@@ -145,6 +145,8 @@
     </plurals>
     <string name="openurl_target">Open in iOS</string>
     <string name="openurl_unavailable">Cannot open in iOS: set up iOS first, or "openurl" is switched off.</string>
+    <string name="send_to_android_channel">Files from iOS</string>
+    <string name="send_to_android_received">Received from iOS (Download/iOS)</string>
     <string name="ios_apps">iOS apps</string>
     <string name="ios_apps_hint">Tap to open in iOS; touch and hold to add to the home screen.</string>
     <string name="ios_apps_empty">No iOS apps listed yet: start iOS once and wait a minute.</string>
