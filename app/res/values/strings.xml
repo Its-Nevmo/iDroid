@@ -161,4 +161,15 @@
     <string name="update_available">Version %1$s is available</string>
     <string name="update_failed">Could not check: %1$s</string>
 
+    <string name="ios_apps">iOS apps</string>
+    <string name="ios_apps_empty">No iOS apps listed yet: start iOS once and wait a minute.</string>
+    <string name="ios_apps_hint">Tap to open in iOS; touch and hold to add to the home screen.</string>
+    <string name="ios_apps_no_pin">This launcher cannot pin shortcuts.</string>
+    <string name="ios_apps_unavailable">Cannot open iOS apps: set up iOS first, or "apps" is switched off.</string>
+    <string name="ios_media_channel">iOS now playing</string>
+    <string name="ios_notification_channel">iOS notifications</string>
+    <string name="media_next">Next</string>
+    <string name="media_pause">Pause</string>
+    <string name="media_play">Play</string>
+    <string name="media_previous">Previous</string>
 </resources>

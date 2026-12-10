@@ -22,6 +22,10 @@ public final class MainActivity extends Activity {
     private AudioLink sound;
     private PanelView panel;
     private HomeReady homeReady;
+    /** The host bridges in iOS's userland (guest/hostd); features register their files on it. */
+    private HostBridge host;
+    private SystemModes modes;  // iOS's ringer, Low Power Mode and Do Not Disturb follow Android's
+    private boolean askedNotifications;  // once a showing: a refusal is not asked again until the next
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -44,6 +48,9 @@ public final class MainActivity extends Activity {
         link = new PanelLink(panel);
         panel.setLink(link);
         homeReady = new HomeReady(this, panel);
+        host = new HostBridge(this);
+        modes = new SystemModes(this, host, () -> link);
+        host.on(Brightness.FILE, new Brightness(this));  // iOS's brightness slider is this screen's
         setContentView(panel);
         if (android.os.Build.VERSION.SDK_INT >= 34) followBackGestures();
         else if (android.os.Build.VERSION.SDK_INT >= 33) takeBack();
@@ -153,13 +160,43 @@ public final class MainActivity extends Activity {
                 panel.setStatus(app.getString(R.string.status_first_boot), app.getString(R.string.status_first_boot_detail));
         }, "boot").start();
         link.start();
-        sound = new AudioLink();
-        sound.start();
+        sound = NowPlaying.takeBack();  // the speaker's link, if iOS played on while the app was away
+        if (sound == null) {
+            sound = new AudioLink();
+            sound.start();
+        }
+        host.start();
+        modes.start();
+        followNightMode();
+        Notifications.start(this, true);  // iOS's notifications go to the shade while it is not shown
+        new Thread(() -> IosApps.publish(app), "apps").start();  // iOS's apps in iDroid's long-press menu
+        NowPlaying.start(this, () -> link);  // what iOS plays, in Android's media controls
+        if (!Notifications.permitted(this) && !askedNotifications) {  // the shade (Notifications)
+            askedNotifications = true;
+            requestPermissions(new String[] {android.Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATIONS_REQUEST);
+        }
+    }
+
+    private static final int NOTIFICATIONS_REQUEST = 3;
+
+    /** iOS's appearance follows Android's night mode (guest/hostd/appearance.m). */
+    private void followNightMode() {
+        int night = getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
+        host.write("appearance", night == android.content.res.Configuration.UI_MODE_NIGHT_YES ? "1 dark\n" : "1 light\n");
+    }
+
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration config) {
+        super.onConfigurationChanged(config);
+        followNightMode();  // the activity is not made again for it: configChanges has uiMode
     }
 
     @Override
     protected void onStop() {
-        sound.stop();
+        host.stop();
+        modes.stop();
+        Notifications.shown(false);
+        if (!NowPlaying.keep(sound)) sound.stop();  // while iOS plays, its sound goes on
         link.stop();
         homeReady.stop();
         link = new PanelLink(panel);
