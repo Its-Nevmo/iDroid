@@ -281,7 +281,8 @@ public final class MainActivity extends Activity {
         followNightMode();
         Notifications.start(this, true);  // iOS's notifications go to the shade while it is not shown
         new Thread(() -> IosApps.publish(app), "apps").start();  // iOS's apps in iDroid's long-press menu
-        if (!GuestFiles.isOff(guestRoot, "photos")) PhotosOut.start(this);  // iOS's new photos in Android's gallery
+        if (!GuestFiles.isOff(guestRoot, "photos")) PhotosOut.start(this);
+        SendToAndroid.start(this);  // what iOS puts in On My iPhone > Send to Android, in Download/iOS  // iOS's new photos in Android's gallery
         if (!GuestFiles.isOff(guestRoot, "nowplaying") && !GuestFiles.isOff(guestRoot, "hostd"))
             NowPlaying.start(this, () -> link);  // what iOS plays, in Android's media controls
         // Asked once a showing, together: a refusal is not asked again until the next.
