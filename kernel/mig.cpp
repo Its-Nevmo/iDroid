@@ -357,6 +357,30 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       n = r.simple(KERN_SUCCESS, payload, 8);
       return 0;
     }
+    case gen::MIG_mach_eventlink_create: {
+      if (kind != Kobj::kTask || rq.kobj_data != static_cast<uint64_t>(ipc::current_task()) ||
+          rq.size < 36 || arg<uint32_t>(rq, 0) != 1 /* MELC_OPTION_NO_COPYIN */) {
+        n = r.simple(KERN_INVALID_ARGUMENT);
+      } else {
+        uint32_t pair[2], disp[2] = {MACH_MSG_TYPE_MOVE_SEND, MACH_MSG_TYPE_MOVE_SEND};
+        ipc::eventlink_create(pair);
+        n = r.ports(pair, disp, 2);
+      }
+      return 0;
+    }
+    case gen::MIG_mach_eventlink_destroy:
+      n = r.simple(kind == Kobj::kEventlink ? ipc::eventlink_destroy(rq.remote) : KERN_INVALID_ARGUMENT);
+      return 0;
+    case gen::MIG_mach_eventlink_associate:
+      if (kind != Kobj::kEventlink || rq.size != 84 || rq.nports != 1 ||
+          arg<uint64_t>(rq, 0) || arg<uint64_t>(rq, 8) || arg<uint64_t>(rq, 16) || arg<uint64_t>(rq, 24))
+        n = r.simple(KERN_INVALID_ARGUMENT);
+      else n = r.simple(ipc::eventlink_associate(rq.remote, rq.ports[0], arg<uint32_t>(rq, 32)));
+      return 0;
+    case gen::MIG_mach_eventlink_disassociate:
+      n = r.simple(kind == Kobj::kEventlink && rq.size >= 36 && !arg<uint32_t>(rq, 0)
+                       ? ipc::eventlink_disassociate(rq.remote) : KERN_INVALID_ARGUMENT);
+      return 0;
     case gen::MIG_semaphore_destroy:
       // (task) semaphore: a port descriptor
       n = r.simple(rq.nports ? static_cast<int>(ipc::semaphore_destroy(rq.ports[0])) : KERN_INVALID_ARGUMENT);
