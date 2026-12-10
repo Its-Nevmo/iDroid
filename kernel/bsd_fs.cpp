@@ -987,11 +987,16 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       if (n == B_settid_with_pid) {
         proc::Cred other;
         if (!a[1]) uid = gid = 0xffffffffu;
-        else if (!proc::cred_of_pid(static_cast<int32_t>(a[0]), &other)) { *out = Sys::fail(d::ESRCH_); return true; }
+        else if (!a[0] || !proc::cred_of_pid(static_cast<int32_t>(a[0]), &other)) { *out = Sys::fail(d::ESRCH_); return true; }
         else uid = other.euid, gid = other.egid;
       }
       int e = proc::assume_identity(uid, gid);
-      ILOG(kTrap, "  thread cred uid %u gid %u: %d", proc::cred().euid, proc::cred().egid, e);
+      ILOG(kTrap, "  %s(%#x, %#x) pid %d: thread cred uid %u gid %u: %d",
+           n == B_settid ? "settid" : "settid_with_pid", static_cast<unsigned>(a[0]),
+           static_cast<unsigned>(a[1]), proc::self_pid(), proc::cred().euid, proc::cred().egid, e);
+      // A refusal is rare and ends in an abort in the caller (MobileInstallationHelperService):
+      // say so even when traps are not traced.
+      if (e) ILOG(kMissing, "settid refused: pid %d uid %#x gid %#x: %d", proc::self_pid(), uid, gid, e);
       *out = e ? Sys::fail(e) : Sys::ok();
       return true;
     }

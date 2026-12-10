@@ -58,7 +58,7 @@ struct Cred {
 // The calling thread's: the process's, unless the thread has assumed another identity
 // (settid, pthread_setugid_np), which then is what it acts as.
 Cred& cred();
-// settid: the calling thread takes uid/gid as its identity, or with both 0xffffffff goes
+// settid: the calling thread takes uid/gid as its identity, or with uid 0xffffffff (any gid) goes
 // back to the process's. Errno-style result: 0, or EPERM (not the superuser, already
 // assuming one, or nothing to go back from).
 int assume_identity(uint32_t uid, uint32_t gid);
