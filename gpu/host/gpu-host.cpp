@@ -63,6 +63,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <atomic>
 #include <condition_variable>
 #include <map>
 #include <memory>
@@ -2788,27 +2789,76 @@ class Host {
 // library's caches are written once more (the pipeline cache keeps what this run compiled: a
 // driver whose compiles are slow, PowerVR's, otherwise compiles them again at every boot). A
 // thread of its own waits for the signal, blocked everywhere else before any thread starts:
-// the quiesce is not a call for a signal handler.
+// the quiesce is not a call for a signal handler. SIGUSR1 and SIGUSR2 (main's dump thread's) are
+// blocked here too, before this thread starts, so that neither reaches it, nor any other thread
+// the host starts, where its default action would end the host.
+//
+// Before the host has started (its device made, `started`), a SIGTERM ends it at once, as the
+// signal's default action did: the app sends one where the host has not answered in time (Gpu's
+// start and probe), and a quiesce then could wait on a device creation that does not end.
+static std::atomic<bool> started{false};
+
 static void exit_on_sigterm() {
+  sigset_t blocked;
+  sigemptyset(&blocked);
+  sigaddset(&blocked, SIGTERM);
+  sigaddset(&blocked, SIGUSR1);
+  sigaddset(&blocked, SIGUSR2);
+  pthread_sigmask(SIG_BLOCK, &blocked, nullptr);
   sigset_t set;
   sigemptyset(&set);
   sigaddset(&set, SIGTERM);
-  pthread_sigmask(SIG_BLOCK, &set, nullptr);
   std::thread([set] {
     int sig = 0;
     while (sigwait(&set, &sig) != 0 || sig != SIGTERM) {
     }
+    if (!started.load()) {
+      fprintf(stderr, "gpu-host: SIGTERM before the host started: exiting\n");
+      _exit(0);
+    }
     fprintf(stderr, "gpu-host: SIGTERM: quiescing, then exiting\n");
-    bool clean = rvg_quiesce_for_exit(5000);
+    // Within the app's wait before it kills the host (Kernel.HOST_EXIT_MS, 3 s), so that the
+    // runtime's last write of its pipeline cache, at the quiesce's end, is not cut off.
+    bool clean = rvg_quiesce_for_exit(2500);
     fprintf(stderr, "gpu-host: quiesced (%s)\n", clean ? "clean" : "not clean");
     _exit(0);
   }).detach();
+}
+
+// --driver DIR: Vulkan through the driver in DIR (libvulkan_freedreno.so, Mesa's Turnip) in
+// place of the device's own, where that is below metal2vulkan's floor. libidroid_vulkan.so
+// beside this program (vulkan_shim.c) is then the Vulkan loader the library opens: its soname is
+// libvulkan.so.1, the first name metal2vulkan's runtime opens, so loaded here first it is the
+// one the library finds; it opens the system's loader through libadrenotools, which has that
+// loader take the driver in DIR. The library's compile helpers, processes of their own that
+// open a device too, preload it (LD_PRELOAD), so they compile with the same driver.
+static bool use_driver(const char* dir) {
+  char exe[4096];
+  ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
+  if (n <= 0) return false;
+  exe[n] = 0;
+  const char* slash = strrchr(exe, '/');
+  if (!slash) return false;
+  std::string here(exe, slash - exe + 1);
+  std::string shim = here + "libidroid_vulkan.so";
+  std::string driver(dir);
+  if (driver.empty() || driver.back() != '/') driver += '/';
+  setenv("IDROID_VULKAN_DRIVER_DIR", driver.c_str(), 1);
+  setenv("IDROID_VULKAN_HOOK_DIR", here.c_str(), 1);
+  setenv("LD_PRELOAD", shim.c_str(), 1);
+  if (!dlopen(shim.c_str(), RTLD_NOW | RTLD_GLOBAL)) {
+    fprintf(stderr, "gpu-host: --driver: %s\n", dlerror());
+    return false;
+  }
+  fprintf(stderr, "gpu-host: Vulkan through the driver in %s\n", driver.c_str());
+  return true;
 }
 
 int main(int argc, char** argv) {
   exit_on_sigterm();
   int arg = 1;
   const char* relay = nullptr;
+  const char* driver = nullptr;
   uint32_t mode_width = 1170, mode_height = 2532;
   uint64_t surface_ram_mib = 1024;
   for (; arg < argc && argv[arg][0] == '-'; arg++) {
@@ -2840,6 +2890,8 @@ int main(int argc, char** argv) {
       *value = 0;
       setenv(pair, value + 1, 1);
       free(pair);
+    } else if (!strcmp(argv[arg], "--driver") && arg + 1 < argc) {
+      driver = argv[++arg];
     } else if (!strcmp(argv[arg], "--no-batch")) {
       g_batch = false;
     } else {
@@ -2848,7 +2900,7 @@ int main(int argc, char** argv) {
   }
   if (argc - arg != 1) {
     fprintf(stderr,
-            "usage: gpu-host [-v|-q] [--trace|--trace-draws] [--display RELAY [--mode WxH]] [--surface-ram MiB] [--no-batch] SOCKET\n"
+            "usage: gpu-host [-v|-q] [--trace|--trace-draws] [--display RELAY [--mode WxH]] [--surface-ram MiB] [--no-batch] [--driver DIR] SOCKET\n"
             "  SOCKET           \"@name\" is a socket in the abstract namespace\n"
             "  --surface-ram N  the IOSurfaces' memory, which the GPU uses in place: N MiB (1024; 0: none,\n"
             "                   every surface is copied)\n"
@@ -2859,11 +2911,14 @@ int main(int argc, char** argv) {
             "                   textures; every texture with the low bits of its object\n"
             "  --env NAME=VALUE the environment variable, set before the library is loaded\n"
             "  --no-batch       the bundle's creates and destroys one a call, not held and sent together\n"
+            "  --driver DIR     Vulkan through the driver in DIR (libvulkan_freedreno.so) in place of the\n"
+            "                   device's own, by libidroid_vulkan.so beside this program\n"
             "  --display RELAY  the panel's pictures go to the app as the GPU's buffers; RELAY is the\n"
             "                   command that runs the display link's relay as the app's user\n");
     return 2;
   }
   const char* path = argv[arg];
+  if (driver && !use_driver(driver)) return 1;
   signal(SIGPIPE, SIG_IGN);
   sockaddr_un addr = {};
   addr.sun_family = AF_UNIX;
@@ -2885,7 +2940,7 @@ int main(int argc, char** argv) {
     return 1;
   }
   // SIGUSR1 (the rings) and SIGUSR2 (the threads) are taken by one thread that waits for them
-  // (blocked in every other, from here).
+  // (blocked in every other since exit_on_sigterm; one sent before then waits for it).
   sigset_t dump_set;
   sigemptyset(&dump_set);
   sigaddset(&dump_set, SIGUSR1);
@@ -2896,6 +2951,7 @@ int main(int argc, char** argv) {
   static DisplayOut display(say);
   if (relay && !display.start(mode_width, mode_height, relay)) relay = nullptr;
   if (!host.start(relay ? &display : nullptr, surface_ram_mib << 20)) return 1;
+  started.store(true);
   std::thread([dump_set] {
     for (int sig;;)
       if (sigwait(&dump_set, &sig) == 0) {

@@ -13,13 +13,11 @@
 #include <unistd.h>
 
 #include <algorithm>
-#include <array>
 #include <atomic>
 #include <initializer_list>
-#include <unordered_map>
+#include <map>
 #include <mutex>
 #include <new>
-#include <unordered_map>
 
 #include "gpu_link.h"
 #include "iosurface.h"
@@ -59,17 +57,9 @@ constexpr uint32_t kRgfxSelectorMap = 1;
 constexpr uint32_t kRgfxSelFeatures = 3;
 constexpr uint32_t kRgfxSelOpenContext = 0x100;
 constexpr uint32_t kRgfxSelFree = 0x102;
-constexpr uint32_t kRgfxSelSubmit = 0x105;
 constexpr uint32_t kRgfxSelWaitCompletions = 0x107;
 constexpr uint32_t kRgfxSelSurfaceBlock = 0x109;
 constexpr uint32_t kRgfxSelDeviceInfo = 0x10b;
-// Wire constants for RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN (reims_graphics_wire.h).
-constexpr uint32_t kRgfxCmdHeapTextureSizeAndAlign = 0x218;
-constexpr uint32_t kRgfxEvtSizeAndAlign = 1027;
-constexpr size_t kHeapTextureDescOffset = 24;  // sizeof(RgfxMsgHeader) + sizeof(uint64_t obj_id)
-constexpr size_t kHeapTextureDescBytes = 48;   // sizeof(RgfxTextureDescriptor)
-constexpr size_t kHeapTextureQueryBytes = kHeapTextureDescOffset + kHeapTextureDescBytes;
-constexpr size_t kSizeAndAlignReplyBytes = 40; // RgfxMsgHeader(16) + status(4) + pad(4) + size(8) + align(8)
 constexpr uint32_t kRgfxWireVersion = 3;
 constexpr uint64_t kRgfxAllocationsOffset = 4ull << 20;
 constexpr uint32_t kRgfxContextObjIdShift = 40;
@@ -187,60 +177,8 @@ uint64_t g_client = 0, g_key = 0;
 int g_region_fd = -1;
 std::vector<int> g_idle, g_busy;  // its connections
 uint32_t g_generation = 0;        // bumped at the client's end: a connection of before is stale
-std::unordered_map<uint64_t, uint64_t> g_blocks;  // region offset -> bytes, mapped in the window
+std::map<uint64_t, uint64_t> g_blocks;  // region offset -> bytes, mapped in the window
 int g_opens = 0;  // the 'RGFX' connections this process holds
-
-// Per-process two-generation bounded cache for HEAP_TEXTURE_SIZE_AND_ALIGN queries.
-using SizeDescKey = std::array<uint8_t, kHeapTextureDescBytes>;
-using SizeReply = std::array<uint8_t, kSizeAndAlignReplyBytes>;
-struct SizeDescHash {
-  size_t operator()(const SizeDescKey& k) const {
-    uint64_t h = 1469598103934665603ull;
-    for (uint8_t b : k) {
-      h ^= b;
-      h *= 1099511628211ull;
-    }
-    return static_cast<size_t>(h);
-  }
-};
-constexpr size_t kSizeCacheGenMax = 8192;
-std::mutex g_size_cache_lock;
-std::unordered_map<SizeDescKey, SizeReply, SizeDescHash> g_size_cache_cur, g_size_cache_prev;
-
-void clear_size_cache() {
-  std::lock_guard<std::mutex> hold(g_size_cache_lock);
-  g_size_cache_cur.clear();
-  g_size_cache_prev.clear();
-}
-
-bool lookup_size_cache(const SizeDescKey& key, SizeReply* out_val) {
-  std::lock_guard<std::mutex> hold(g_size_cache_lock);
-  auto it = g_size_cache_cur.find(key);
-  if (it != g_size_cache_cur.end()) {
-    *out_val = it->second;
-    return true;
-  }
-  auto pit = g_size_cache_prev.find(key);
-  if (pit == g_size_cache_prev.end()) return false;
-  *out_val = pit->second;
-  g_size_cache_prev.erase(pit);
-  if (g_size_cache_cur.size() >= kSizeCacheGenMax) {
-    g_size_cache_prev = std::move(g_size_cache_cur);
-    g_size_cache_cur.clear();
-  }
-  g_size_cache_cur.emplace(key, *out_val);
-  return true;
-}
-
-void store_size_cache(const SizeDescKey& key, const SizeReply& val) {
-  std::lock_guard<std::mutex> hold(g_size_cache_lock);
-  if (g_size_cache_cur.count(key)) return;
-  if (g_size_cache_cur.size() >= kSizeCacheGenMax) {
-    g_size_cache_prev = std::move(g_size_cache_cur);
-    g_size_cache_cur.clear();
-  }
-  g_size_cache_cur.emplace(key, val);
-}
 
 int dial() {
   int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
@@ -271,32 +209,36 @@ bool exchange(int fd, const gpulink::Request& rq, const void* struct_in, gpulink
   do n = sendmsg(fd, &msg, MSG_NOSIGNAL);
   while (n < 0 && errno == EINTR);
   if (n != static_cast<ssize_t>(sizeof rq + rq.struct_in_size)) return false;
-
-  thread_local std::vector<uint8_t> scratch;
-  if (scratch.size() < gpulink::kStructMax) scratch.resize(gpulink::kStructMax);
-  iovec in[2] = {{&rp, sizeof rp}, {scratch.data(), gpulink::kStructMax}};
+  const bool small_reply = rq.op != gpulink::kHello && rq.struct_out_max <= 256;
+  alignas(gpulink::Reply) uint8_t small_buf[sizeof rp + 256];
+  std::vector<uint8_t> large_buf;
+  uint8_t* recv_buf = small_buf;
+  size_t recv_cap = sizeof small_buf;
+  if (!small_reply) {
+    large_buf.resize(sizeof rp + gpulink::kStructMax);
+    recv_buf = large_buf.data();
+    recv_cap = large_buf.size();
+  }
+  iovec in = {recv_buf, recv_cap};
   alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int))];
   msghdr reply{};
-  reply.msg_iov = in;
-  reply.msg_iovlen = 2;
+  reply.msg_iov = &in;
+  reply.msg_iovlen = 1;
   reply.msg_control = control;
   reply.msg_controllen = sizeof control;
   do n = recvmsg(fd, &reply, MSG_CMSG_CLOEXEC);
   while (n < 0 && errno == EINTR);
-
   int got = -1;
   for (cmsghdr* cm = CMSG_FIRSTHDR(&reply); cm; cm = CMSG_NXTHDR(&reply, cm))
-    if (cm->cmsg_level == SOL_SOCKET && cm->cmsg_type == SCM_RIGHTS)
-      memcpy(&got, CMSG_DATA(cm), sizeof got);
-
-  bool ok = !(reply.msg_flags & MSG_TRUNC) && n >= static_cast<ssize_t>(sizeof rp) &&
-            sizeof rp + rp.struct_out_size == static_cast<size_t>(n) &&
-            rp.scalars_out <= gpulink::kScalars;
+    if (cm->cmsg_level == SOL_SOCKET && cm->cmsg_type == SCM_RIGHTS) memcpy(&got, CMSG_DATA(cm), sizeof got);
+  bool ok = n >= static_cast<ssize_t>(sizeof rp) && (reply.msg_flags & MSG_TRUNC) == 0;
   if (ok) {
-    if (rp.struct_out_size)
-      bytes.assign(scratch.begin(), scratch.begin() + rp.struct_out_size);
-    else
-      bytes.clear();
+    memcpy(&rp, recv_buf, sizeof rp);
+    ok = sizeof rp + rp.struct_out_size == static_cast<size_t>(n) && rp.scalars_out <= gpulink::kScalars;
+  }
+  if (ok) {
+    if (rp.struct_out_size) bytes.assign(recv_buf + sizeof rp, recv_buf + n);
+    else bytes.clear();
   }
   if (ok && passed) *passed = got;
   else if (got >= 0) ::close(got);
@@ -305,7 +247,7 @@ bool exchange(int fd, const gpulink::Request& rq, const void* struct_in, gpulink
 
 // A connection of this process's client for one call, the client opened at the first.
 int take_connection(uint32_t* generation) {
-  std::unique_lock<std::mutex> hold(g_lock);
+  std::lock_guard<std::mutex> hold(g_lock);
   *generation = g_generation;
   if (!g_idle.empty()) {
     int fd = g_idle.back();
@@ -313,12 +255,6 @@ int take_connection(uint32_t* generation) {
     g_busy.push_back(fd);
     return fd;
   }
-  uint64_t client = g_client;
-  uint64_t key = g_key;
-  uint32_t gen = g_generation;
-  // Hold g_lock only across the first kOpen; subsequent kAttach handshakes run unlocked.
-  if (client) hold.unlock();
-
   int fd = dial();
   if (fd < 0) {
     logf("ikernel: the GPU's host at %s is gone (errno %d)", g_host.c_str(), errno);
@@ -326,51 +262,36 @@ int take_connection(uint32_t* generation) {
   }
   gpulink::Request rq{};
   rq.magic = gpulink::kMagic;
-  rq.op = client ? gpulink::kAttach : gpulink::kOpen;
-  rq.client = client;
-  rq.key = key;
+  rq.op = g_client ? gpulink::kAttach : gpulink::kOpen;
+  rq.client = g_client;
+  rq.key = g_key;
   gpulink::Reply rp{};
   std::vector<uint8_t> bytes;
   int region = -1;
-  if (!exchange(fd, rq, nullptr, rp, bytes, &region) || rp.result != 0 || (!client && region < 0)) {
+  if (!exchange(fd, rq, nullptr, rp, bytes, &region) || rp.result != 0 || (!g_client && region < 0)) {
     if (region >= 0) ::close(region);
     ::close(fd);
     return -1;
   }
-  if (client && region >= 0) ::close(region);
-
-  if (client) {
-    hold.lock();
-    if (g_generation != gen) {
-      hold.unlock();
-      ::close(fd);
-      return -1;
-    }
-  } else {
+  if (!g_client) {
     g_client = rp.client;
-    ILOG(kLoad, "GPU connected host %d %s", getpid(), g_exe_path);
     g_key = rp.key;
     g_region_fd = region;
+  } else if (region >= 0) {
+    ::close(region);
   }
   g_busy.push_back(fd);
   return fd;
 }
 
 void give_connection(int fd, uint32_t generation, bool good) {
-  bool close_fd = false;
-  {
-    std::lock_guard<std::mutex> hold(g_lock);
-    auto it = std::find(g_busy.begin(), g_busy.end(), fd);
-    if (it != g_busy.end()) {
-      *it = g_busy.back();
-      g_busy.pop_back();
-    }
-    // One of a client that has ended since, or that failed, is not used again. A failed one
-    // ends the client at the host, as any of its connections' ends does.
-    if (good && generation == g_generation) g_idle.push_back(fd);
-    else close_fd = true;
-  }
-  if (close_fd) ::close(fd);
+  std::lock_guard<std::mutex> hold(g_lock);
+  auto it = std::find(g_busy.begin(), g_busy.end(), fd);
+  if (it != g_busy.end()) g_busy.erase(it);
+  // One of a client that has ended since, or that failed, is not used again. A failed one
+  // ends the client at the host, as any of its connections' ends does.
+  if (good && generation == g_generation) g_idle.push_back(fd);
+  else ::close(fd);
 }
 
 // The client's end here (g_lock held): its connections closed, which is its close at the
@@ -385,7 +306,6 @@ void end_client() {
   g_client = g_key = 0;
   g_blocks.clear();
   g_generation++;
-  clear_size_cache();
 }
 
 // The shared events' ports no process holds any more, which the host has yet to hear of
@@ -411,62 +331,20 @@ int32_t plain_call(int fd, gpulink::Op op, std::initializer_list<uint64_t> in, u
   return rp.result;
 }
 
-int take_plain_connection() {
-  const int pid = getpid();
-  {
-    std::lock_guard<std::mutex> hold(g_plain_lock);
-    if (g_plain_pid != pid) {
-      for (int fd : g_plain) ::close(fd);
-      g_plain.clear();
-      g_plain_pid = pid;
-    }
-    if (!g_plain.empty()) {
-      int fd = g_plain.back();
-      g_plain.pop_back();
-      return fd;
-    }
-  }
-  return dial();
-}
-
-void give_plain_connection(int fd, bool good) {
-  if (!good) {
-    ::close(fd);
-    return;
-  }
-  const int pid = getpid();
-  std::lock_guard<std::mutex> hold(g_plain_lock);
-  if (g_plain_pid != pid) {
-    for (int old : g_plain) ::close(old);
-    g_plain.clear();
-    g_plain_pid = pid;
-  }
-  g_plain.push_back(fd);
-}
-
+// Tells the host of the ports that went since the last call.
 void tell_gone_ports() {
   if (!g_gone || !g_gone->count) return;
-  uint64_t names[512];
-  uint32_t count = 0;
+  std::vector<uint64_t> names;
   {
     shm::Hold hold(g_gone->lock);
-    count = std::min<uint32_t>(g_gone->count, 512);
-    if (count) {
-      memcpy(names, g_gone->names, count * sizeof(uint64_t));
-      g_gone->count = 0;
-    }
+    names.assign(g_gone->names, g_gone->names + g_gone->count);
+    g_gone->count = 0;
   }
-  if (!count) return;
-  int fd = take_plain_connection();
+  if (names.empty()) return;
+  int fd = dial();
   if (fd < 0) return;
-  bool ok = true;
-  for (uint32_t i = 0; i < count; ++i) {
-    if (plain_call(fd, gpulink::kEventUnname, {names[i]}) == kIOReturnNotReady) {
-      ok = false;
-      break;
-    }
-  }
-  give_plain_connection(fd, ok);
+  for (uint64_t name : names) plain_call(fd, gpulink::kEventUnname, {name});
+  ::close(fd);
 }
 
 int32_t host_method(uint32_t selector, const std::vector<uint64_t>& in, const std::string& struct_in,
@@ -481,9 +359,7 @@ int32_t host_method(uint32_t selector, const std::vector<uint64_t>& in, const st
     uint64_t at = 0, length = 0;
     if (!iosurface::pages_for_gpu(static_cast<uint32_t>(in[4]), in[0], in[1], &at, &length))
       return kIOReturnUnsupported;
-    std::vector<uint64_t> more;
-    more.reserve(in.size() + 2);
-    more.insert(more.end(), in.begin(), in.end());
+    std::vector<uint64_t> more(in);
     more.push_back(at);
     more.push_back(length);
     return host_method(selector, more, struct_in, struct_out_max, out, struct_out, op);
@@ -497,26 +373,6 @@ int32_t host_method(uint32_t selector, const std::vector<uint64_t>& in, const st
         mmap(reinterpret_cast<void*>(g_window + it->first), it->second, PROT_NONE,
              MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
       g_blocks.erase(it);
-    }
-  }
-  bool is_size_query = false;
-  SizeDescKey size_key{};
-  if (op == gpulink::kMethod && selector == kRgfxSelSubmit &&
-      (in.empty() || (in.size() == 1 && in[0] == 0)) && out.size() == 1 &&
-      struct_in.size() == kHeapTextureQueryBytes) {
-    uint32_t msg_type = 0, msg_size = 0;
-    memcpy(&msg_type, struct_in.data(), sizeof msg_type);
-    memcpy(&msg_size, struct_in.data() + 4, sizeof msg_size);
-    if (msg_type == kRgfxCmdHeapTextureSizeAndAlign && msg_size == kHeapTextureQueryBytes) {
-      is_size_query = true;
-      memcpy(size_key.data(), struct_in.data() + kHeapTextureDescOffset, kHeapTextureDescBytes);
-      SizeReply cached{};
-      if (lookup_size_cache(size_key, &cached)) {
-        out[0] = 0;
-        const size_t n = std::min<size_t>(cached.size(), struct_out_max);
-        struct_out.assign(cached.begin(), cached.begin() + static_cast<ptrdiff_t>(n));
-        return 0;
-      }
     }
   }
   uint32_t generation = 0;
@@ -542,17 +398,6 @@ int32_t host_method(uint32_t selector, const std::vector<uint64_t>& in, const st
   for (size_t i = 0; i < out.size(); ++i) out[i] = rp.out[i];
   if (struct_out.size() > struct_out_max) struct_out.resize(struct_out_max);
   if (rp.result != 0) return rp.result;
-  if (is_size_query && struct_out.size() >= kSizeAndAlignReplyBytes) {
-    uint32_t reply_type = 0, reply_status = 1;
-    memcpy(&reply_type, struct_out.data(), sizeof reply_type);
-    memcpy(&reply_status, struct_out.data() + 16, sizeof reply_status);
-    if (reply_type == kRgfxEvtSizeAndAlign && reply_status == 0) {
-      SizeReply val{};
-      memcpy(val.data(), struct_out.data(), val.size());
-      memset(val.data() + 8, 0, sizeof(uint64_t));  // clear seqno in cached template
-      store_size_cache(size_key, val);
-    }
-  }
   if (selector != kRgfxSelOpenContext && rp.map_size == 0) return 0;
   std::lock_guard<std::mutex> hold(g_lock);
   if (generation != g_generation) return kIOReturnNotOpen;
@@ -686,9 +531,6 @@ void reset_after_fork() {
   new (&g_lock) std::mutex();
   new (&g_plain_lock) std::mutex();
   new (&g_ram_lock) std::mutex();
-  new (&g_size_cache_lock) std::mutex();
-  new (&g_size_cache_cur) std::unordered_map<SizeDescKey, SizeReply, SizeDescHash>();
-  new (&g_size_cache_prev) std::unordered_map<SizeDescKey, SizeReply, SizeDescHash>();
   if (g_host.empty()) {
     g_slot = -1;  // the parent's, by its pid in the table
   } else {

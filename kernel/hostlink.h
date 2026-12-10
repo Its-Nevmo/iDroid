@@ -23,9 +23,6 @@
 //   which pictures it takes: u32 'IDNP', u32 1, then zeros: none that the GPU's host shows
 //     itself (the display link, kernel/display_link.h), which the app that shows those has
 //     no use for. With u32 0, every picture again.
-//   the battery: u32 'IDBT', u32 charge (percent, 0..100), u32 flags (1 charging, 2 on
-//     external power, 4 full), u32 voltage (mV, 0: not known), i32 temperature (hundredths
-//     of a degree Celsius). Sent when it changes and as the client connects.
 //   the accelerometer: u32 'IDAC', f32 x, f32 y, f32 z, u32 0: acceleration in g on the
 //     device's axes as iOS has them (x to the right of the portrait screen, y to its top, z
 //     out of the glass; at rest, gravity reads -1 on the axis that points up);
@@ -81,6 +78,14 @@
 // plays to the haptic actuator comes and goes. The socket's client gets each record as it is
 // (one that the client's socket has no room for is lost: a late buzz is worse than none). The
 // process that opens the device (audiomxd) serves the socket.
+// The battery's fuel gauge uses a Unix socket in the Android app's private directory.
+// The host's battery (Android's BatteryManager) is the phone's. The client writes one 40-byte
+// record whenever it changes: u32 'IDBT', then i32 each: percent, BatteryManager status,
+// plugged (BatteryManager.BATTERY_PLUGGED_* bits), present, temperature (0.1 degrees
+// Celsius), millivolts, milliamps (into the battery: negative while it discharges), the
+// charge left in mAh and the charge cycles (-1 each: not known). The first process (launchd)
+// serves it from the start: a process reads whether there is a battery once (MobileGestalt's
+// gas-gauge-battery, from BatteryInstalled), so the first reading must come before them.
 #pragma once
 #include <cstdint>
 
@@ -99,16 +104,6 @@ struct Input {
 };
 using InputSink = void (*)(const Input&);
 
-// The device's battery, as the client last said (kernel/iokit.cpp keeps it for iOS).
-struct Battery {
-  uint32_t percent;
-  uint32_t flags;  // kCharging | kExternal | kFull
-  uint32_t millivolts;
-  int32_t centi_celsius;
-  enum : uint32_t { kCharging = 1, kExternal = 2, kFull = 4 };
-};
-using BatterySink = void (*)(const Battery&);
-
 // A sample of the device's motion sensors, as the client sends it (kernel/iokit.cpp keeps the
 // last of each for every process's motion services).
 struct Motion {
@@ -117,12 +112,18 @@ struct Motion {
 };
 using MotionSink = void (*)(const Motion&);
 
-// Starts serving (once per process). Input goes to the sink, on the link's thread; so does
-// the battery.
+// Starts serving (once per process). Input goes to the sink, on the link's thread; so do
+// motion samples.
 void start();
 void set_input_sink(InputSink sink);
-void set_battery_sink(BatterySink sink);
 void set_motion_sink(MotionSink sink);
+
+// Serves the battery link from the first process, which lives as long as the system: the
+// gauge has its first reading before the processes that read it start. Readings go to
+// kernel/battery.h.
+bool serve_battery(const char* path);
+void battery_before_fork();
+void battery_after_fork(bool child);
 
 // The panel is switched on or off (it starts on).
 void power(bool on);

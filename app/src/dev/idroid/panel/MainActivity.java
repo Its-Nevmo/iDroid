@@ -3,11 +3,8 @@
 package dev.idroid.panel;
 
 import android.app.Activity;
-import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
-import android.content.IntentFilter;
-import android.os.BatteryManager;
 import android.os.Bundle;
 import android.view.KeyEvent;
 import android.view.WindowInsets;
@@ -38,25 +35,6 @@ public final class MainActivity extends Activity {
     private boolean modesOn;    // started this showing (the guest-off switch: "modes")
     private boolean askedLocation;  // once a showing: a refusal is not asked again until the next
 
-    /** The phone's battery is this device's: each change goes to iOS over the panel link. */
-    private final BroadcastReceiver battery = new BroadcastReceiver() {
-        @Override
-        public void onReceive(Context c, Intent i) {
-            int level = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
-            int scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
-            if (level < 0 || scale <= 0) return;
-            int status = i.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN);
-            int flags = 0;
-            if (status == BatteryManager.BATTERY_STATUS_CHARGING) flags |= PanelLink.BATTERY_CHARGING;
-            if (status == BatteryManager.BATTERY_STATUS_FULL) flags |= PanelLink.BATTERY_FULL;
-            if (i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0) flags |= PanelLink.BATTERY_EXTERNAL;
-            PanelLink l = link;
-            if (l != null)
-                l.battery(Math.round(level * 100f / scale), flags, i.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0),
-                        i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 250) * 10);  // tenths of a degree
-        }
-    };
-
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -65,6 +43,7 @@ public final class MainActivity extends Activity {
             finish();
             return;
         }
+        BatteryLink.start(this);  // the phone's battery, for the iOS running here
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         // The whole screen above Android's navigation bar, which stays shown (a swipe from
         // the bottom edge belongs to iOS's home indicator, not to a hidden bar), under the
@@ -259,8 +238,6 @@ public final class MainActivity extends Activity {
             GpuWatch.start(app, panel);  // hardware rendering, watched: a refused pipeline boots on the CPU
         }, "boot").start();
         link.start();
-        // A sticky broadcast: the current state comes at once, then every change.
-        registerReceiver(battery, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
         motion.start(this, link);  // the accelerometer and gyroscope, to iOS
         sound = NowPlaying.takeBack();  // the speaker's link, if iOS played on while the app was away
         if (sound == null) {
@@ -370,7 +347,6 @@ public final class MainActivity extends Activity {
         host.stop();
         if (modesOn) modes.stop();
         Notifications.shown(false);
-        unregisterReceiver(battery);
         if (camera != null) camera.stop();
         mic.stop();
         haptics.stop();

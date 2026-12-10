@@ -59,6 +59,8 @@ final class Kernel {
         cmd.add(ikernel);
         cmd.add("--root");
         cmd.add(new File(home, "root").getPath());
+        cmd.add("--battery-socket");
+        cmd.add(BatteryLink.socketPath(c).getPath());
         GuestFiles.install(c, new File(home, "root"));  // the speaker's driver, the app installer, an 8-bit framebuffer
         Locales.apply(c, new File(home, "root"));  // Android's time zone, languages, clock format
         firstBootOnCpu = Setup.firstBoot(c) && Gpu.wanted(c, home);
@@ -174,6 +176,12 @@ final class Kernel {
      * slow). A host that has not ended in HOST_EXIT_MS is killed. Not on the main thread: boot's
      * callers run it on their own.
      */
+    /**
+     * Ends what a boot left: iOS's processes at once, then the GPU's host with SIGTERM, which it
+     * takes as a quiesce, writing its pipeline cache, so the next boot does not compile again what
+     * this one did (seconds of stalls on a driver whose creates are slow). A host that has not
+     * ended in HOST_EXIT_MS is killed. Not on the main thread: boot's callers run it on their own.
+     */
     private static void killAll() {
         File[] entries = new File("/proc").listFiles();
         if (entries == null) return;
@@ -222,6 +230,10 @@ final class Kernel {
         }
     }
 
-    /** How long the GPU's host may take to write its caches and end (killAll). */
+    /**
+     * How long the GPU's host may take to write its caches and end (killAll): past its own quiesce
+     * deadline (2.5 s, gpu-host.cpp's exit_on_sigterm), so that a quiesce that takes its whole
+     * time still reaches the last write.
+     */
     private static final long HOST_EXIT_MS = 3000;
 }

@@ -67,6 +67,33 @@ final class GuestFiles {
             Log.w(TAG, "cannot write " + words, e);
         }
         shallowFramebuffer(root);
+        registry(c, root);
+    }
+
+    /**
+     * The IOKit registry of this build's fwprep: `fwprep registry -root` makes it again when an
+     * older one made it, from the device tree the root keeps, or, in a root installed before
+     * it kept one, from the download's or by updating the existing registry in place.
+     */
+    private static void registry(Context c, File root) {
+        File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
+        if (!fwprep.exists()) return;
+        File tree = new File(FirmwareDownload.dir(c), "DeviceTree.d27ap.im4p");
+        java.util.List<String> cmd = new java.util.ArrayList<>(
+                Arrays.asList(fwprep.getPath(), "registry", "-root", root.getPath()));
+        if (tree.exists()) cmd.add(tree.getPath());
+        try {
+            Process p = new ProcessBuilder(cmd)
+                    .redirectErrorStream(true)
+                    .redirectOutput(new File(root.getParentFile(), "fwprep-registry.log"))
+                    .start();
+            if (!p.waitFor(30, java.util.concurrent.TimeUnit.SECONDS)) p.destroy();
+            else if (p.exitValue() != 0) Log.w(TAG, "fwprep registry failed (files/fwprep-registry.log)");
+        } catch (IOException e) {
+            Log.w(TAG, "cannot make the registry again", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     /**
