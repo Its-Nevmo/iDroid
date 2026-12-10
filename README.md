@@ -315,6 +315,13 @@ switches it off. Experimental: not yet tested on a device.
 (Auto-Lock, or the side button), Android's own screen timeout applies again instead of keeping
 a black screen lit. "autolock" in `files/guest-off` keeps the screen on whatever iOS does.
 
+**iOS's apps on Android's home screen**: the `apps` module of `idroid-hostd` lists the apps
+iOS's Home Screen shows, with their icons, and "iOS apps" in iDroid's long-press menu lists
+them: tap one to open it in iOS, touch and hold to pin it to Android's home screen. A pinned
+app opens straight into it, booting iOS first if need be. The three opened last are in the
+long-press menu too. "apps" in `files/guest-off` switches it off. Experimental: not yet tested
+on a device.
+
 **Haptics** are experimental: the speaker's driver also gives the audio server a haptic
 actuator, an output device named "Haptics" that is never a default. What is played to it is
 reduced to a strength per IO cycle and written to `/dev/idroid-haptic`; ikernel's haptic link

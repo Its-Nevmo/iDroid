@@ -145,4 +145,9 @@
     </plurals>
     <string name="openurl_target">Open in iOS</string>
     <string name="openurl_unavailable">Cannot open in iOS: set up iOS first, or "openurl" is switched off.</string>
+    <string name="ios_apps">iOS apps</string>
+    <string name="ios_apps_hint">Tap to open in iOS; touch and hold to add to the home screen.</string>
+    <string name="ios_apps_empty">No iOS apps listed yet: start iOS once and wait a minute.</string>
+    <string name="ios_apps_no_pin">This launcher cannot pin shortcuts.</string>
+    <string name="ios_apps_unavailable">Cannot open iOS apps: set up iOS first, or "apps" is switched off.</string>
 </resources>
