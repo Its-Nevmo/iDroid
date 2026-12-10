@@ -40,7 +40,7 @@ firmware's Camera app, which also uses photo output, so expect it to show the pr
 `IDROID_CAMERA_DEFAULT=front` through `--guest-env` makes the default camera the front one.
 
 ```powershell
-adb shell "run-as dev.idroid.panel sh -c 'printf \"--camera-apps\nCamera\n\" >> files/ikernel.args'"
+adb shell "run-as dev.idroid.panel sh -c 'echo --camera-apps >> files/ikernel.args; echo Camera >> files/ikernel.args'"
 # swipe iDroid away, open it again, open the app; allow the camera when Android asks
 adb shell run-as dev.idroid.panel grep camera files/ikernel.log
 # to switch it off: remove those two lines
