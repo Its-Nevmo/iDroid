@@ -29,7 +29,7 @@ final class Locales {
 
     static void apply(Context c, File root) {
         File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
-        if (!fwprep.exists()) return;
+        if (!fwprep.exists() || GuestFiles.isOff(root, "locale")) return;
         List<String> cmd = new ArrayList<>();
         cmd.add(fwprep.getPath());
         cmd.add("locale");
