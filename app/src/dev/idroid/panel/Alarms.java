@@ -19,7 +19,7 @@ import android.util.Log;
 import java.io.File;
 
 /**
- * iOS's Clock alarms, kept by Android: the alarms module of the host bridges' daemon
+ * iOS's Clock alarms and running timers, kept by Android: the alarms module of the host bridges' daemon
  * (guest/hostd/alarms.m) writes the enabled alarms' next times; this keeps the list and sets an
  * Android alarm clock for the earliest. When it goes off and iOS is not running (the app was
  * closed, or the phone restarted), it rings as an alarm notification that opens iOS; while iOS
@@ -31,7 +31,8 @@ final class Alarms implements HostBridge.Handler {
     private static final String TAG = "iDroid";
     private static final String CHANNEL = "ios-alarms";
     private static final String ACTION = "dev.idroid.panel.IOS_ALARM";
-    private static final long kLate = 10 * 60_000L;  // an alarm missed by more than this is not rung
+    private static final long kLate = 10 * 60_000L;
+    private static final String TIMER = "\u0000timer";  // a timer with no title of its own  // an alarm missed by more than this is not rung
 
     private final Context context;
 
@@ -60,7 +61,7 @@ final class Alarms implements HostBridge.Handler {
         long bestAt = Long.MAX_VALUE;
         for (String line : list.split("\n")) {
             String[] f = line.split("\t", -1);
-            if (f.length < 4 || !f[0].equals("1")) continue;
+            if (f.length < 4 || !(f[0].equals("1") || f[0].equals("T"))) continue;  // T: a running timer
             long at;
             try {
                 at = Long.parseLong(f[2]);
@@ -69,7 +70,7 @@ final class Alarms implements HostBridge.Handler {
             }
             if (at > after && at < bestAt) {
                 bestAt = at;
-                best = new String[] {f[2], f[3]};
+                best = new String[] {f[2], f[3].isEmpty() && f[0].equals("T") ? TIMER : f[3]};
             }
         }
         return best;
@@ -145,7 +146,8 @@ final class Alarms implements HostBridge.Handler {
         PendingIntent open = open(c);
         Notification.Builder b = new Notification.Builder(c, CHANNEL)
                 .setSmallIcon(R.drawable.ic_launcher_monochrome)
-                .setContentTitle(title.isEmpty() ? c.getString(R.string.ios_alarm_title) : title)
+                .setContentTitle(TIMER.equals(title) ? c.getString(R.string.ios_timer_title)
+                        : title.isEmpty() ? c.getString(R.string.ios_alarm_title) : title)
                 .setContentText(c.getString(R.string.ios_alarm_text))
                 .setCategory(Notification.CATEGORY_ALARM)
                 .setContentIntent(open)

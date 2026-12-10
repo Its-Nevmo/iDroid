@@ -307,7 +307,7 @@ zone and languages (`fwprep locale`), so a change shows at iOS's next start. As 
 a choice made in iOS's own Settings stays until Android's changes. "accessibility" in
 `files/guest-off` switches it off. Experimental: not yet tested on a device.
 
-**Alarms** set in iOS's Clock are kept by Android: the `alarms` module of `idroid-hostd` reads
+**Alarms** set in iOS's Clock, and its running timers, are kept by Android: the `alarms` module of `idroid-hostd` reads
 them every 30 seconds (MobileTimer) and the app sets an Android alarm clock for the next one.
 If iOS is not running when it goes off (the app was closed, or the phone restarted), it rings
 as an alarm notification that opens iOS; while iOS runs, iOS's own alarm rings. Exact timing
