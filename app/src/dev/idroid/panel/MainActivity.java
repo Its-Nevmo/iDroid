@@ -33,6 +33,7 @@ public final class MainActivity extends Activity {
     private ClipLink clip;  // the clipboard, shared with iOS's
     /** The host bridges in iOS's userland (guest/hostd); features register their files on it. */
     private HostBridge host;
+    private SystemModes modes;  // iOS's ringer, Low Power Mode and Do Not Disturb follow Android's
     private boolean askedLocation;  // once a showing: a refusal is not asked again until the next
 
     /** The phone's battery is this device's: each change goes to iOS over the panel link. */
@@ -79,6 +80,7 @@ public final class MainActivity extends Activity {
         location = new Location(this);
         clip = new ClipLink(this);
         host = new HostBridge(this);
+        modes = new SystemModes(this, host, () -> link);
         host.on(Brightness.FILE, new Brightness(this));  // iOS's brightness slider is this screen's
         android.widget.FrameLayout root = new android.widget.FrameLayout(this);
         root.setBackgroundColor(0xff000000);
@@ -253,6 +255,7 @@ public final class MainActivity extends Activity {
         if (Location.permitted(this)) location.start(this);
         clip.start();
         host.start();
+        modes.start();
         followNightMode();
         Notifications.start(this, true);  // iOS's notifications go to the shade while it is not shown
         // Asked once a showing, together: a refusal is not asked again until the next.
@@ -312,6 +315,7 @@ public final class MainActivity extends Activity {
         location.stop();
         clip.stop();
         host.stop();
+        modes.stop();
         Notifications.shown(false);
         unregisterReceiver(battery);
         camera.stop();
