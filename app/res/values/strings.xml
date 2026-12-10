@@ -129,4 +129,10 @@
         <item quantity="one">%1$d of %2$d files in On My iPhone › From Android</item>
         <item quantity="other">%1$d of %2$d files in On My iPhone › From Android</item>
     </plurals>
+    <string name="photos_target">Add to iOS Photos</string>
+    <string name="photos_unavailable">iOS Photos is not available: set up iOS first, or "photos" is switched off.</string>
+    <plurals name="photos_added">
+        <item quantity="one">%1$d of %2$d added: it shows in iOS Photos within seconds while iOS runs.</item>
+        <item quantity="other">%1$d of %2$d added: they show in iOS Photos within seconds while iOS runs.</item>
+    </plurals>
 </resources>

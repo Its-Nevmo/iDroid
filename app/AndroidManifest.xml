@@ -103,6 +103,23 @@
                 <data android:mimeType="*/*" />
             </intent-filter>
         </activity>
+        <!-- Photos and videos shared to iOS's photo library (PhotosInActivity, guest/hostd/photos.m). -->
+        <activity
+            android:name=".PhotosInActivity"
+            android:exported="true"
+            android:label="@string/photos_target"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:noHistory="true">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="video/*" />
+            </intent-filter>
+        </activity>
         <!-- iOS's files in Android's Files app and file pickers (IosFiles). -->
         <provider
             android:name=".IosFiles"

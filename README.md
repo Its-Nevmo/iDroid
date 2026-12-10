@@ -259,6 +259,12 @@ panel link (telephony page, Ring Enable); the `ringer` module of `idroid-hostd` 
 SpringBoard has it, and the app learns which way the event goes from iOS's answer. The
 `lowpower` module sets Low Power Mode (`_CDBatterySaver`), the `focus` module the Do Not
 Disturb Focus (`DNDModeAssertionService`). Experimental: not yet tested on a device.
+**Photos** go both ways. What iOS's camera and screenshots add to `DCIM` is copied, within
+seconds, to Android's `Pictures/iOS` and `Movies/iOS` (`PhotosOut`, Android 10 and later; what
+was there before stays in iOS). "Add to iOS Photos" in Android's share sheet puts photos and
+videos into iOS's photo library (the `photos` module of `idroid-hostd`, PhotoKit). "photos" in
+`files/guest-off` switches both off. Experimental: not yet tested on a device.
+
 **Haptics** are experimental: the speaker's driver also gives the audio server a haptic
 actuator, an output device named "Haptics" that is never a default. What is played to it is
 reduced to a strength per IO cycle and written to `/dev/idroid-haptic`; ikernel's haptic link

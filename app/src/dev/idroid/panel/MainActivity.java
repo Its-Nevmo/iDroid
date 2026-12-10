@@ -266,6 +266,7 @@ public final class MainActivity extends Activity {
         if (modesOn) modes.start();
         followNightMode();
         Notifications.start(this, true);  // iOS's notifications go to the shade while it is not shown
+        if (!GuestFiles.isOff(guestRoot, "photos")) PhotosOut.start(this);  // iOS's new photos in Android's gallery
         // Asked once a showing, together: a refusal is not asked again until the next.
         java.util.ArrayList<String> ask = new java.util.ArrayList<>();
         if (!Location.permitted(this) && !askedLocation) {  // iOS's apps get this device's location (Location)
