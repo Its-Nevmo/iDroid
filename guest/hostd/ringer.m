@@ -41,4 +41,4 @@ static void start(dispatch_queue_t queue) {
   });
 }
 
-IDHOST_MODULE(ringer, start)
+IDHOST_MODULE_IN(ringer, start, "modes")

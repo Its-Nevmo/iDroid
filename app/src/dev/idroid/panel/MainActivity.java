@@ -35,6 +35,7 @@ public final class MainActivity extends Activity {
     /** The host bridges in iOS's userland (guest/hostd); features register their files on it. */
     private HostBridge host;
     private SystemModes modes;  // iOS's ringer, Low Power Mode and Do Not Disturb follow Android's
+    private boolean modesOn;    // started this showing (the guest-off switch: "modes")
     private boolean askedLocation;  // once a showing: a refusal is not asked again until the next
 
     /** The phone's battery is this device's: each change goes to iOS over the panel link. */
@@ -260,7 +261,9 @@ public final class MainActivity extends Activity {
         if (Location.permitted(this)) location.start(this);
         clip.start();
         host.start();
-        modes.start();
+        java.io.File guestRoot = new java.io.File(Kernel.home(this), "root");
+        modesOn = !GuestFiles.isOff(guestRoot, "modes") && !GuestFiles.isOff(guestRoot, "hostd");
+        if (modesOn) modes.start();
         followNightMode();
         Notifications.start(this, true);  // iOS's notifications go to the shade while it is not shown
         // Asked once a showing, together: a refusal is not asked again until the next.
@@ -322,7 +325,7 @@ public final class MainActivity extends Activity {
         location.stop();
         clip.stop();
         host.stop();
-        modes.stop();
+        if (modesOn) modes.stop();
         Notifications.shown(false);
         unregisterReceiver(battery);
         camera.stop();

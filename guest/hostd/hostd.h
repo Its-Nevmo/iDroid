@@ -19,14 +19,17 @@
 typedef struct {
   const char* name;
   void (*start)(dispatch_queue_t queue);
+  const char* group;  // the switch word it shares with others (guest-off); NULL: its name
 } IDHostModule;
 
 void idhost_register(const IDHostModule* module);
 
-// Registers `start` as module `name`, before main runs.
-#define IDHOST_MODULE(name, start_fn)                                   \
+// Registers `start` as module `name`, before main runs. The app's switch (files/guest-off,
+// which it copies to kIDHostDir/guest-off) leaves a module out by its name or its group.
+#define IDHOST_MODULE(name, start_fn) IDHOST_MODULE_IN(name, start_fn, NULL)
+#define IDHOST_MODULE_IN(name, start_fn, group_word)                     \
   __attribute__((constructor)) static void idhost_register_##name(void) { \
-    static const IDHostModule m = {#name, start_fn};                     \
+    static const IDHostModule m = {#name, start_fn, group_word};          \
     idhost_register(&m);                                                 \
   }
 
