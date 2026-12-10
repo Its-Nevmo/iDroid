@@ -31,9 +31,36 @@ final class GuestFiles {
 
     static void install(Context c, File root) {
         copy(c, "assets/audio/iDroidAudio.driver/", new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
-        if (copy(c, "assets/daemons/", new File(root, "usr/libexec")) > 0) daemonJobs(c, root);
+        if (copy(c, "assets/daemons/", new File(root, "usr/libexec")) > 0) {
+            for (String daemon : off(root)) {
+                File f = new File(root, "usr/libexec/" + daemon);
+                if (f.exists() && f.delete()) Log.i(TAG, "guest-off: " + daemon + " not installed");
+            }
+            daemonJobs(c, root);  // a daemon taken away loses its job
+        }
         // The camera shim: loaded only by the programs ikernel's --camera-apps names (docs/camera.md).
         copy(c, "assets/camera/", new File(root, "usr/lib/idroid"));
+    }
+
+    /**
+     * The switch for the bridges that iOS's side runs: a file `guest-off` beside the root
+     * (`adb shell run-as dev.idroid.panel sh -c 'echo all > files/guest-off'`), one word a
+     * line, keeps them out of the next boot without a new build. Words: location, clipboard,
+     * hostd (brightness, appearance, notifications), camera (the probe), locale (Locales), or
+     * all of them as "all". The installer and DNS bridges have no switch: iOS needs them.
+     */
+    static boolean isOff(File root, String word) {
+        java.util.List<String> words = Kernel.lines(new File(root.getParentFile(), "guest-off"));
+        return words.contains(word) || words.contains("all");
+    }
+
+    private static java.util.List<String> off(File root) {
+        java.util.List<String> daemons = new java.util.ArrayList<>();
+        if (isOff(root, "location")) daemons.add("idroid-locationd");
+        if (isOff(root, "clipboard")) daemons.add("idroid-pasteboardd");
+        if (isOff(root, "hostd")) daemons.add("idroid-hostd");
+        if (isOff(root, "camera")) daemons.add("idroid-camprobe");
+        return daemons;
     }
 
     /**
