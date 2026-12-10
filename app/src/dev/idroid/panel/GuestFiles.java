@@ -91,6 +91,12 @@ final class GuestFiles {
         }
     }
 
+    /**
+     * tools/fwprep/launchd.go's launchdPruneVersion: a root whose job cache an older fwprep
+     * pruned gets this one's daemon lists from `fwprep job`, without a firmware install.
+     */
+    private static final String LAUNCHD_PRUNE = "p1-2-v6\n";
+
     // fwprep owns the job cache, which a firmware install replaces.
     private static void daemonJobs(Context c, File root) {
         File cache = new File(root, "System/Library/xpc/launchd.plist");
@@ -98,7 +104,10 @@ final class GuestFiles {
             // A binary plist keeps its strings as they are: the label is in it once the job is.
             byte[] all = readAll(cache);
             String jobs = new String(all, java.nio.charset.StandardCharsets.ISO_8859_1);
-            if (jobs.contains("dev.idroid.installd") &&
+            File stamp = new File(root, "System/Library/xpc/.launchd.pruned");
+            boolean current = !stamp.exists() ||
+                    new String(readAll(stamp), java.nio.charset.StandardCharsets.ISO_8859_1).equals(LAUNCHD_PRUNE);
+            if (current && jobs.contains("dev.idroid.installd") &&
                     jobs.contains("dev.idroid.dns") == new File(root, "usr/libexec/idroid-dns").exists()) return;
             File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
             if (!fwprep.exists()) {
