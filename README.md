@@ -277,6 +277,12 @@ Experimental: not yet tested on a device.
 `idroid-hostd` opens it (Safari) and iOS comes to the screen. "openurl" in `files/guest-off`
 switches it off. Experimental: not yet tested on a device.
 
+**Contacts** go from Android to iOS: with the contacts permission, each contact added or
+changed on Android is handed over as a vCard as the app shows (`ContactsSync`), and the
+`contacts` module of `idroid-hostd` saves it to iOS's Contacts, replacing what it made of it
+before. Nothing is deleted on either side. "contacts" in `files/guest-off` switches it off.
+Experimental: not yet tested on a device.
+
 **Haptics** are experimental: the speaker's driver also gives the audio server a haptic
 actuator, an output device named "Haptics" that is never a default. What is played to it is
 reduced to a strength per IO cycle and written to `/dev/idroid-haptic`; ikernel's haptic link
