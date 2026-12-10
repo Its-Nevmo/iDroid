@@ -65,10 +65,24 @@ static void write_text(NSString* name, long long seq, NSString* text) {
   chmod(path(name).fileSystemRepresentation, 0666);
 }
 
+// Whether to-ios was replaced since the last look (the app replaces it whole for each text):
+// one that was not is not read again, up to a megabyte each second.
+static BOOL to_ios_changed(void) {
+  static struct timespec seen;
+  static off_t seen_size = -1;
+  struct stat st;
+  if (stat(path(@"to-ios").fileSystemRepresentation, &st) != 0) return NO;
+  if (st.st_mtimespec.tv_sec == seen.tv_sec && st.st_mtimespec.tv_nsec == seen.tv_nsec && st.st_size == seen_size)
+    return NO;
+  seen = st.st_mtimespec;
+  seen_size = st.st_size;
+  return YES;
+}
+
 static void step(void) {
   UIPasteboard* board = UIPasteboard.generalPasteboard;
   // Android to iOS.
-  NSString* in = read_text(@"to-ios", &g_in_seq);
+  NSString* in = to_ios_changed() ? read_text(@"to-ios", &g_in_seq) : nil;
   if (in && ![in isEqualToString:g_last]) {
     board.string = in;
     g_last = in;

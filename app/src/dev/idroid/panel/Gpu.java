@@ -64,7 +64,8 @@ final class Gpu {
             // The frames go to this app's window through the relay the package carries for a
             // host of another user (the development boot's): for this one it only connects.
             // For debugging, a file gpu-host.args beside the root, one argument a line: the
-            // host's options in place of -v (--trace: a line for each command buffer).
+            // host's options in place of -v (--trace: a line for each command buffer; -q: quiet,
+            // the host counts nothing per call or command buffer).
             List<String> cmd = new ArrayList<>();
             cmd.add(host.getPath());
             List<String> flags = Kernel.lines(new File(home, "gpu-host.args"));
@@ -144,7 +145,8 @@ final class Gpu {
         }
         if (trial(home, "effects")) b.environment().put("IDROID_ALPHA_OPAQUE", "1");
         if (trial(home, "raster-order")) b.environment().put("IDROID_RASTER_ORDER", "1");
-        }
+    }
+
     /** SoCs whose GPU lacks VK_EXT_attachment_feedback_loop_layout where Core Animation's
      *  two-plane XR passes have been seen to abort backboardd. */
     private static boolean noFeedbackLoop() {

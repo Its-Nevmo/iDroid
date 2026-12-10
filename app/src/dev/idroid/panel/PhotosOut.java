@@ -37,6 +37,12 @@ final class PhotosOut {
     private final File dcim;
     private final SharedPreferences prefs;
     private final Map<String, Long> sizes = new HashMap<>();  // last look's size of each newer file
+    /**
+     * Each folder's modification time at its last listing: a folder no file was added to,
+     * removed from or renamed into since, with no file of it still settling, is not listed
+     * again (a library of thousands of photos was every file's stat each five seconds).
+     */
+    private final Map<String, Long> listed = new HashMap<>();
     private Handler handler;
     private long since;  // files modified after this (ms) are new
 
@@ -66,6 +72,10 @@ final class PhotosOut {
             long newest = since;
             if (dirs != null) {
                 for (File d : dirs) {
+                    long dirTime = d.lastModified();
+                    Long listedAt = listed.get(d.getPath());
+                    if (listedAt != null && listedAt == dirTime && !settling(d)) continue;
+                    listed.put(d.getPath(), dirTime);
                     File[] files = d.listFiles(File::isFile);
                     if (files == null) continue;
                     for (File f : files) {
@@ -89,6 +99,14 @@ final class PhotosOut {
             Log.w(TAG, "photos: look failed", e);
         }
         handler.postDelayed(this::look, PERIOD_MS);
+    }
+
+    /** Whether a file of folder `d` was still being written at the last look. */
+    private boolean settling(File d) {
+        String prefix = d.getPath() + File.separator;
+        for (String path : sizes.keySet())
+            if (path.startsWith(prefix)) return true;
+        return false;
     }
 
     /** "image/png" and the like for a photo or video iOS makes; null for anything else. */

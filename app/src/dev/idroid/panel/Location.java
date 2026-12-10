@@ -27,6 +27,12 @@ import java.util.Locale;
 final class Location {
     private static final String TAG = "iDroid";
     private static final long INTERVAL_MS = 1000;
+    /**
+     * A fix closer than this to the last is not delivered: a phone lying still writes nothing,
+     * and iOS's bridge, which replaces its fix only for one 25 m away (or a minute old), reads
+     * nothing new.
+     */
+    private static final float MIN_METRES = 10;
 
     private final File file, fresh;
     private final LocationManager manager;
@@ -71,7 +77,7 @@ final class Location {
         }
         for (String provider : providers) {
             try {
-                manager.requestLocationUpdates(provider, INTERVAL_MS, 0, listener, thread.getLooper());
+                manager.requestLocationUpdates(provider, INTERVAL_MS, MIN_METRES, listener, thread.getLooper());
                 any = true;
                 android.location.Location last = manager.getLastKnownLocation(provider);
                 if (last != null) handler.post(() -> write(last));
