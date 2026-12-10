@@ -220,6 +220,11 @@ in `/private/var/idroid` in the root: the app sees what iOS writes at once (inot
 daemon picks up what the app writes within a second. The daemon runs, as root, only where
 the app carries it.
 
+**Dark mode** follows Android's: the app writes `1 dark` or `1 light` to
+`/private/var/idroid/appearance` when it shows and when Android's night mode changes, and
+the `appearance` module of `idroid-hostd` sets iOS's Light/Dark switch to match
+(`UISUserInterfaceStyleMode`). Experimental: not yet tested on a device.
+
 **The panel link** (`kernel/hostlink.h`) is how the screen leaves `ikernel`: a TCP socket
 on 127.0.0.1:27042 served by the process that owns the framebuffer (backboardd). Frames
 (when the picture changes, at most 30 a second) and the panel's power state go out;
