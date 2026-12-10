@@ -55,6 +55,7 @@ final class Gpu {
     static List<String> start(Context c, File home) {
         if (!wanted(c, home)) return Collections.emptyList();
         String libs = c.getApplicationInfo().nativeLibraryDir;
+        File host = new File(libs, HOST);
         File dir = new File(home, "gpu"), log = new File(home, "gpu-host.log");
         new File(dir, "tmp").mkdirs();
         try {
