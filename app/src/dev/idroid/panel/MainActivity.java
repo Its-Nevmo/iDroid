@@ -20,6 +20,7 @@ import android.window.OnBackInvokedDispatcher;
 public final class MainActivity extends Activity {
     private PanelLink link;
     private AudioLink sound;
+    private MicLink mic;
     private PanelView panel;
     private HomeReady homeReady;
 
@@ -155,10 +156,20 @@ public final class MainActivity extends Activity {
         link.start();
         sound = new AudioLink();
         sound.start();
+        mic = new MicLink(this);  // records only while iOS takes input, and only if permitted
+        mic.start();
+        if (!MicLink.permitted(this) && !askedMic) {  // asked once a showing: a refusal is not asked again until the next
+            askedMic = true;
+            requestPermissions(new String[] {android.Manifest.permission.RECORD_AUDIO}, MIC_REQUEST);
+        }
     }
+
+    private boolean askedMic;
+    private static final int MIC_REQUEST = 2;
 
     @Override
     protected void onStop() {
+        mic.stop();
         sound.stop();
         link.stop();
         homeReady.stop();
