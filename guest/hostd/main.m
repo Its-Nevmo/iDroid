@@ -31,14 +31,13 @@ void idhost_log(const char* module, const char* format, ...) {
 
 static void path_of(const char* name, char* out, size_t size) { snprintf(out, size, "%s/%s", kIDHostDir, name); }
 
-bool idhost_write(const char* name, const char* text) {
+bool idhost_write_bytes(const char* name, const void* bytes, size_t size) {
   char path[256], fresh[272];
   path_of(name, path, sizeof path);
   snprintf(fresh, sizeof fresh, "%s.new", path);
   FILE* f = fopen(fresh, "w");
   if (!f) return false;
-  size_t n = strlen(text);
-  bool ok = fwrite(text, 1, n, f) == n;
+  bool ok = fwrite(bytes, 1, size, f) == size;
   if (fclose(f) != 0) ok = false;
   if (ok && rename(fresh, path) != 0) ok = false;
   if (!ok) {
@@ -49,6 +48,8 @@ bool idhost_write(const char* name, const char* text) {
   chmod(path, 0644);
   return ok;
 }
+
+bool idhost_write(const char* name, const char* text) { return idhost_write_bytes(name, text, strlen(text)); }
 
 bool idhost_read(const char* name, char* buf, size_t size) {
   char path[256];
