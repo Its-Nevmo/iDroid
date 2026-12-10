@@ -212,6 +212,7 @@ public final class MainActivity extends Activity {
         clip.start();
         host.start();
         followNightMode();
+        Notifications.start(this, true);  // iOS's notifications go to the shade while it is not shown
         // Asked once a showing, together: a refusal is not asked again until the next.
         java.util.ArrayList<String> ask = new java.util.ArrayList<>();
         if (!Location.permitted(this) && !askedLocation) {  // iOS's apps get this device's location (Location)
@@ -223,10 +224,15 @@ public final class MainActivity extends Activity {
             askedMic = true;
             ask.add(android.Manifest.permission.RECORD_AUDIO);
         }
+        if (!Notifications.permitted(this) && !askedNotifications) {  // and the shade (Notifications)
+            askedNotifications = true;
+            ask.add(android.Manifest.permission.POST_NOTIFICATIONS);
+        }
         if (!ask.isEmpty()) requestPermissions(ask.toArray(new String[0]), LOCATION_REQUEST);
     }
 
     private boolean askedMic;
+    private boolean askedNotifications;
 
     private static final int LOCATION_REQUEST = 1;
     private static final int CAMERA_REQUEST = 2;
@@ -264,6 +270,7 @@ public final class MainActivity extends Activity {
         location.stop();
         clip.stop();
         host.stop();
+        Notifications.shown(false);
         unregisterReceiver(battery);
         camera.stop();
         mic.stop();
