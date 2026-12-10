@@ -59,7 +59,10 @@ final class Notifications implements HostBridge.Handler {
     @Override
     public synchronized void onText(String text) {
         NotificationManager nm = context.getSystemService(NotificationManager.class);
-        boolean first = seq == 0;  // a fresh install: what iOS showed before is old news
+        // A fresh install: what iOS showed more than ten minutes ago is old news (hostd's
+        // numbers start at its start time in ms). Before, the whole first file was skipped,
+        // and with it the first notifications this app ever saw.
+        long floor = seq != 0 ? seq : System.currentTimeMillis() - 10 * 60 * 1000L;
         long newest = seq;
         for (String line : text.split("\n")) {
             String[] f = line.split("\t", -1);
@@ -70,14 +73,19 @@ final class Notifications implements HostBridge.Handler {
             } catch (NumberFormatException e) {
                 continue;
             }
-            if (s <= seq) continue;
+            if (s <= floor) continue;
             newest = Math.max(newest, s);
-            if (first || nm == null) continue;
+            if (nm == null) continue;
             int id = ("ios:" + f[3]).hashCode();
             if (f[2].equals("remove")) {
                 nm.cancel(id);
-            } else if (f[2].equals("post") && !shown && permitted(context)) {
-                post(nm, id, f[4], unescape(f[5]), unescape(f[6]), unescape(f[7]), unescape(f[8]));
+            } else if (f[2].equals("post")) {
+                if (shown) android.util.Log.i("iDroid", "notification from " + f[4] + ": iOS is on the screen, not posted");
+                else if (!permitted(context)) android.util.Log.w("iDroid", "notification from " + f[4] + ": no POST_NOTIFICATIONS permission");
+                else {
+                    post(nm, id, f[4], unescape(f[5]), unescape(f[6]), unescape(f[7]), unescape(f[8]));
+                    android.util.Log.i("iDroid", "notification from " + f[4] + " posted");
+                }
             }
         }
         if (newest != seq) {
