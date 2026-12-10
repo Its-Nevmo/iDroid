@@ -51,6 +51,7 @@ final class Kernel {
         cmd.add("--battery-socket");
         cmd.add(BatteryLink.socketPath(c).getPath());
         GuestFiles.install(c, new File(home, "root"));  // the speaker's driver, the app installer, an 8-bit framebuffer
+        Locales.apply(c, new File(home, "root"));  // Android's time zone, languages, clock format
         cmd.addAll(Gpu.start(c, home));  // hardware rendering, where the GPU's host starts
         cmd.addAll(lines(new File(home, "ikernel.args")));
         java.util.List<String> program = lines(new File(home, "ikernel.run"));
