@@ -283,10 +283,6 @@ changed on Android is handed over as a vCard as the app shows (`ContactsSync`), 
 before. Nothing is deleted on either side. "contacts" in `files/guest-off` switches it off.
 Experimental: not yet tested on a device.
 
-**Auto-Lock**: while iOS's screen is on, Android's stays on; when iOS turns its screen off
-(Auto-Lock, or the side button), Android's own screen timeout applies again instead of keeping
-a black screen lit. "autolock" in `files/guest-off` keeps the screen on whatever iOS does.
-
 **Calendar** events go from Android to iOS: with the calendar permission, each event added or
 changed on Android (recurring ones, and others from the last 30 days on) is handed over as the
 app shows (`CalendarSync`), and the `calendar` module of `idroid-hostd` saves it to a calendar
@@ -307,6 +303,10 @@ If iOS is not running when it goes off (the app was closed, or the phone restart
 as an alarm notification that opens iOS; while iOS runs, iOS's own alarm rings. Exact timing
 needs Android's "Alarms & reminders" permission for iDroid. "alarms" in `files/guest-off`
 switches it off. Experimental: not yet tested on a device.
+
+**Auto-Lock**: while iOS's screen is on, Android's stays on; when iOS turns its screen off
+(Auto-Lock, or the side button), Android's own screen timeout applies again instead of keeping
+a black screen lit. "autolock" in `files/guest-off` keeps the screen on whatever iOS does.
 
 **Haptics** are experimental: the speaker's driver also gives the audio server a haptic
 actuator, an output device named "Haptics" that is never a default. What is played to it is
