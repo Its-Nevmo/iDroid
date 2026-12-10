@@ -14,8 +14,12 @@
 //   - hands each frame, as an IOSurface-backed NV12 CVPixelBuffer in a CMSampleBuffer, to
 //     every AVCaptureVideoDataOutput delegate of the session, on its queue, and shows it in
 //     every AVCaptureVideoPreviewLayer of the session.
-// Still photos (AVCapturePhotoOutput), movie files, and the device's controls (focus,
-// exposure, zoom, torch) are not answered: those calls reach AVFoundation as before.
+//   - answers AVCapturePhotoOutput's capturePhotoWithSettings:delegate: on such a session
+//     with the latest frame, upright, as a JPEG photo.
+// Preview layers show the frames turned upright (and mirrored for the front camera); the
+// sample buffers stay in the sensor's orientation, as an iPhone's do. Movie files and the
+// device's controls (focus, exposure, zoom, torch) are not answered: those calls reach
+// AVFoundation as before.
 //
 // Everything here is looked up at run time: a firmware whose AVFoundation differs gets a log
 // line in the app's stderr and the app as it was, not a crash.
@@ -23,7 +27,9 @@
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
 #import <Foundation/Foundation.h>
+#import <ImageIO/ImageIO.h>
 #import <QuartzCore/QuartzCore.h>
+#include <math.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <objc/runtime.h>
@@ -43,7 +49,7 @@ static void say(NSString* what) { fprintf(stderr, "idroid-camshim: %s\n", what.U
 // ---- the device ----
 
 // AVCaptureDevice has no public initializer: instances of this subclass are made with
-// class_createInstance and answer what apps ask of a camera.
+// +alloc alone (no initializer runs) and answer what apps ask of a camera.
 @interface IDroidCaptureDevice : AVCaptureDevice
 @property(nonatomic) AVCaptureDevicePosition idroidPosition;
 @end
@@ -89,7 +95,7 @@ static IDroidCaptureDevice* device_at(AVCaptureDevicePosition position) {
   int i = position == AVCaptureDevicePositionFront ? 1 : 0;
   @synchronized([IDroidCaptureDevice class]) {
     if (!g_devices[i]) {
-      IDroidCaptureDevice* d = class_createInstance([IDroidCaptureDevice class], 0);
+      IDroidCaptureDevice* d = [IDroidCaptureDevice alloc];
       d.idroidPosition = i ? AVCaptureDevicePositionFront : AVCaptureDevicePositionBack;
       g_devices[i] = d;
     }
@@ -113,7 +119,7 @@ static NSArray* all_devices(void) {
 @end
 
 static IDroidDeviceInput* input_for(IDroidCaptureDevice* device) {
-  IDroidDeviceInput* in = class_createInstance([IDroidDeviceInput class], 0);
+  IDroidDeviceInput* in = [IDroidDeviceInput alloc];
   in.idroidDevice = device;
   return in;
 }
@@ -124,14 +130,19 @@ static IDroidDeviceInput* input_for(IDroidCaptureDevice* device) {
 @property(nonatomic, strong) IDroidDeviceInput* input;
 @property(nonatomic, strong) NSMutableArray* outputs;       // AVCaptureVideoDataOutput
 @property(nonatomic, strong) NSHashTable* previewLayers;    // AVCaptureVideoPreviewLayer, weak
+@property(nonatomic, strong) NSMutableArray* photoOutputs;  // AVCapturePhotoOutput
 @property(atomic) BOOL running;
 @property(atomic) int fd;
+// The latest whole frame, kept while the session has a photo output.
+@property(nonatomic, strong) NSData* last;
+@property(nonatomic) uint32_t lastWidth, lastHeight, lastFlags;
 @end
 
 @implementation IDroidSessionState
 - (instancetype)init {
   if ((self = [super init])) {
     _outputs = [NSMutableArray array];
+    _photoOutputs = [NSMutableArray array];
     _previewLayers = [NSHashTable weakObjectsHashTable];
     _fd = -1;
   }
@@ -139,7 +150,18 @@ static IDroidDeviceInput* input_for(IDroidCaptureDevice* device) {
 }
 @end
 
+// A weak reference, for an associated object that must not keep its target alive.
+@interface IDroidWeak : NSObject
+@property(nonatomic, weak) id target;
+@end
+@implementation IDroidWeak
+@end
+
+static const uint32_t kTurnShift = 8, kMirrored = 1u << 10;  // kernel/hostlink.h
+
 static const void* kStateKey = &kStateKey;
+static const void* kSessionKey = &kSessionKey;  // a photo output's session (IDroidWeak)
+static const void* kUprightKey = &kUprightKey;  // a preview layer's own sublayer
 static const void* kDelegateKey = &kDelegateKey;
 static const void* kQueueKey = &kQueueKey;
 
@@ -156,6 +178,53 @@ static IDroidSessionState* state_of(id session, BOOL make) {
 
 static uint8_t clamp8(int v) { return v < 0 ? 0 : v > 255 ? 255 : (uint8_t)v; }
 
+// Full-range NV12 to BGRA (BT.601), `row` bytes a row of `dst`.
+static void to_bgra(const uint8_t* nv12, uint32_t w, uint32_t h, uint8_t* dst, size_t row) {
+  const uint8_t* cb = nv12 + (size_t)w * h;
+  for (uint32_t r = 0; r < h; ++r) {
+    uint8_t* o = dst + r * row;
+    const uint8_t* yr = nv12 + (size_t)r * w;
+    const uint8_t* cr = cb + (size_t)(r / 2) * w;
+    for (uint32_t x = 0; x < w; ++x) {
+      int y = yr[x], u = cr[x & ~1u] - 128, v = cr[(x & ~1u) + 1] - 128;
+      o[4 * x + 0] = clamp8(y + ((454 * u) >> 8));
+      o[4 * x + 1] = clamp8(y - ((88 * u + 183 * v) >> 8));
+      o[4 * x + 2] = clamp8(y + ((359 * v) >> 8));
+      o[4 * x + 3] = 255;
+    }
+  }
+}
+
+// The frame upright (turned, mirrored as its flags say) as a CGImage; NULL on failure.
+static CGImageRef upright_image(const uint8_t* nv12, uint32_t w, uint32_t h, uint32_t flags) {
+  CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB();
+  const CGBitmapInfo info = kCGBitmapByteOrder32Little | (CGBitmapInfo)kCGImageAlphaNoneSkipFirst;
+  CGContextRef raw = CGBitmapContextCreate(NULL, w, h, 8, (size_t)w * 4, rgb, info);
+  CGImageRef sensor = NULL, out = NULL;
+  if (raw) {
+    to_bgra(nv12, w, h, CGBitmapContextGetData(raw), CGBitmapContextGetBytesPerRow(raw));
+    sensor = CGBitmapContextCreateImage(raw);
+    CGContextRelease(raw);
+  }
+  unsigned turns = (flags >> kTurnShift) & 3;
+  BOOL mirrored = (flags & kMirrored) != 0;
+  size_t ow = turns & 1 ? h : w, oh = turns & 1 ? w : h;
+  CGContextRef c = sensor ? CGBitmapContextCreate(NULL, ow, oh, 8, ow * 4, rgb, info) : NULL;
+  if (c) {
+    // Core Graphics' origin is at the bottom left: a clockwise turn on the screen is a
+    // negative angle here.
+    CGContextTranslateCTM(c, ow / 2.0, oh / 2.0);
+    if (mirrored) CGContextScaleCTM(c, -1, 1);
+    CGContextRotateCTM(c, -(CGFloat)turns * M_PI / 2);
+    CGContextDrawImage(c, CGRectMake(-(CGFloat)w / 2, -(CGFloat)h / 2, w, h), sensor);
+    out = CGBitmapContextCreateImage(c);
+    CGContextRelease(c);
+  }
+  if (sensor) CGImageRelease(sensor);
+  CGColorSpaceRelease(rgb);
+  return out;
+}
+
 // One whole NV12 frame as a CMSampleBuffer in `format` (full-range NV12, or 32BGRA, which
 // many apps ask of AVCaptureVideoDataOutput), and its pixel buffer, for the preview layers.
 static CMSampleBufferRef sample_from(const uint8_t* nv12, uint32_t w, uint32_t h, uint64_t ns, OSType format,
@@ -167,20 +236,7 @@ static CMSampleBufferRef sample_from(const uint8_t* nv12, uint32_t w, uint32_t h
   CVPixelBufferLockBaseAddress(pb, 0);
   const uint8_t* cb = nv12 + (size_t)w * h;
   if (format == kCVPixelFormatType_32BGRA) {
-    uint8_t* dst = CVPixelBufferGetBaseAddress(pb);
-    size_t row = CVPixelBufferGetBytesPerRow(pb);
-    for (uint32_t r = 0; r < h; ++r) {
-      uint8_t* o = dst + r * row;
-      const uint8_t* yr = nv12 + (size_t)r * w;
-      const uint8_t* cr = cb + (size_t)(r / 2) * w;
-      for (uint32_t x = 0; x < w; ++x) {
-        int y = yr[x], u = cr[x & ~1u] - 128, v = cr[(x & ~1u) + 1] - 128;  // BT.601, full range
-        o[4 * x + 0] = clamp8(y + ((454 * u) >> 8));
-        o[4 * x + 1] = clamp8(y - ((88 * u + 183 * v) >> 8));
-        o[4 * x + 2] = clamp8(y + ((359 * v) >> 8));
-        o[4 * x + 3] = 255;
-      }
-    }
+    to_bgra(nv12, w, h, CVPixelBufferGetBaseAddress(pb), CVPixelBufferGetBytesPerRow(pb));
   } else {
     uint8_t* y = CVPixelBufferGetBaseAddressOfPlane(pb, 0);
     size_t yRow = CVPixelBufferGetBytesPerRowOfPlane(pb, 0);
@@ -223,12 +279,44 @@ static AVCaptureConnection* connection_for(AVCaptureVideoDataOutput* o) {
 }
 
 // The frame to every video data output (in the pixel format it asked for) and preview layer.
-static void deliver(IDroidSessionState* st, const uint8_t* nv12, uint32_t w, uint32_t h, uint64_t ns) {
+// The layer's own sublayer, turned and sized so that the frame fills the layer upright.
+static void show_upright(CALayer* layer, IOSurfaceRef surface, uint32_t flags) {
+  CALayer* up = objc_getAssociatedObject(layer, kUprightKey);
+  if (!up) {
+    up = [CALayer layer];
+    up.contentsGravity = kCAGravityResizeAspectFill;
+    up.masksToBounds = YES;
+    [layer addSublayer:up];
+    layer.masksToBounds = YES;
+    objc_setAssociatedObject(layer, kUprightKey, up, OBJC_ASSOCIATION_RETAIN);
+  }
+  unsigned turns = (flags >> kTurnShift) & 3;
+  CGRect b = layer.bounds;
+  up.bounds = turns & 1 ? CGRectMake(0, 0, b.size.height, b.size.width) : CGRectMake(0, 0, b.size.width, b.size.height);
+  up.position = CGPointMake(CGRectGetMidX(b), CGRectGetMidY(b));
+  CATransform3D t = CATransform3DMakeRotation((CGFloat)turns * M_PI / 2, 0, 0, 1);
+  if (flags & kMirrored) t = CATransform3DConcat(t, CATransform3DMakeScale(-1, 1, 1));
+  up.transform = t;
+  up.contents = (__bridge id)surface;
+}
+
+static void deliver(IDroidSessionState* st, const uint8_t* nv12, uint32_t w, uint32_t h, uint32_t flags, uint64_t ns) {
   NSArray* outputs;
   NSArray* layers;
+  BOOL keep;
   @synchronized(st) {
     outputs = [st.outputs copy];
     layers = st.previewLayers.allObjects;
+    keep = st.photoOutputs.count > 0;
+  }
+  if (keep) {
+    NSData* copy = [NSData dataWithBytes:nv12 length:(size_t)w * h * 3 / 2];
+    @synchronized(st) {
+      st.last = copy;
+      st.lastWidth = w;
+      st.lastHeight = h;
+      st.lastFlags = flags;
+    }
   }
   CMSampleBufferRef made[2] = {NULL, NULL};  // NV12, BGRA: each made once a frame, if asked
   CVPixelBufferRef nv12pb = NULL, ignored = NULL;
@@ -259,7 +347,7 @@ static void deliver(IDroidSessionState* st, const uint8_t* nv12, uint32_t w, uin
     dispatch_async(dispatch_get_main_queue(), ^{
       [CATransaction begin];
       [CATransaction setDisableActions:YES];
-      for (CALayer* l in layers) l.contents = (__bridge id)CVPixelBufferGetIOSurface(pb);
+      for (CALayer* l in layers) show_upright(l, CVPixelBufferGetIOSurface(pb), flags);
       [CATransaction commit];
       CFRelease(pb);
     });
@@ -278,7 +366,7 @@ static void* reader_main(void* arg) {
   uint8_t* rec = malloc(kChunk);
   uint8_t* frame = NULL;
   size_t cap = 0, have = 0, need = 0;
-  uint32_t w = 0, h = 0;
+  uint32_t w = 0, h = 0, flags = 0;
   uint64_t ns = 0;
   BOOL in_frame = NO;
   unsigned long frames = 0;
@@ -295,6 +383,7 @@ static void* reader_main(void* arg) {
     if (r == 24 && magic == kFrameMagic) {
       memcpy(&w, rec + 4, 4);
       memcpy(&h, rec + 8, 4);
+      memcpy(&flags, rec + 12, 4);
       memcpy(&ns, rec + 16, 8);
       need = (size_t)w * h * 3 / 2;
       if (need > cap) {
@@ -316,7 +405,7 @@ static void* reader_main(void* arg) {
     in_frame = NO;
     @autoreleasepool {
       if (frames++ == 0) say([NSString stringWithFormat:@"first frame, %ux%u", w, h]);
-      deliver(st, frame, w, h, ns);
+      deliver(st, frame, w, h, flags, ns);
     }
   }
   free(frame);
@@ -365,6 +454,99 @@ static void stop_reading(IDroidSessionState* st) {
   // The reader polls at most 200 ms more; closing now ends its read with EBADF at worst.
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), dispatch_get_global_queue(0, 0), ^{
     close(fd);
+  });
+}
+
+// ---- still photos ----
+
+// AVCaptureResolvedPhotoSettings and AVCapturePhoto have no public initializers either:
+// subclasses made with +alloc alone, answering what a photo's delegate reads.
+@interface IDroidResolvedSettings : AVCaptureResolvedPhotoSettings
+@property(nonatomic) int64_t idroidID;
+@property(nonatomic) CMVideoDimensions idroidDimensions;
+@end
+
+@implementation IDroidResolvedSettings
+- (int64_t)uniqueID { return self.idroidID; }
+- (CMVideoDimensions)photoDimensions { return self.idroidDimensions; }
+- (NSUInteger)expectedPhotoCount { return 1; }
+@end
+
+@interface IDroidCapturePhoto : AVCapturePhoto
+@property(nonatomic, strong) NSData* idroidJPEG;
+@property(nonatomic, strong) IDroidResolvedSettings* idroidResolved;
+@property(nonatomic) CMTime idroidTime;
+@property(nonatomic) CGImageRef idroidImage;  // owned: released in dealloc
+@end
+
+@implementation IDroidCapturePhoto
+- (NSData*)fileDataRepresentation { return self.idroidJPEG; }
+- (CGImageRef)CGImageRepresentation { return self.idroidImage; }
+- (CMTime)timestamp { return self.idroidTime; }
+- (NSDictionary*)metadata { return @{}; }
+- (CVPixelBufferRef)pixelBuffer { return NULL; }
+- (AVCaptureResolvedPhotoSettings*)resolvedSettings { return self.idroidResolved; }
+- (NSInteger)photoCount { return 1; }
+- (BOOL)isRawPhoto { return NO; }
+- (void)dealloc {
+  if (_idroidImage) CGImageRelease(_idroidImage);
+}
+@end
+
+static NSData* jpeg_of(CGImageRef image) {
+  NSMutableData* data = [NSMutableData data];
+  CGImageDestinationRef dest = CGImageDestinationCreateWithData((__bridge CFMutableDataRef)data, CFSTR("public.jpeg"), 1, NULL);
+  if (!dest) return nil;
+  NSDictionary* props = @{(id)kCGImageDestinationLossyCompressionQuality : @0.9};
+  CGImageDestinationAddImage(dest, image, (__bridge CFDictionaryRef)props);
+  BOOL ok = CGImageDestinationFinalize(dest);
+  CFRelease(dest);
+  return ok ? data : nil;
+}
+
+// A photo of the session's latest frame to the delegate, through the calls a real capture
+// makes, on a queue of their own.
+static void take_photo(AVCapturePhotoOutput* output, IDroidSessionState* st, AVCapturePhotoSettings* settings,
+                       id<AVCapturePhotoCaptureDelegate> d) {
+  int64_t uid = settings ? settings.uniqueID : 0;
+  dispatch_async(dispatch_get_global_queue(0, 0), ^{
+    NSData* frame;
+    uint32_t w, h, flags;
+    @synchronized(st) {
+      frame = st.last;
+      w = st.lastWidth;
+      h = st.lastHeight;
+      flags = st.lastFlags;
+    }
+    IDroidResolvedSettings* resolved = [IDroidResolvedSettings alloc];
+    resolved.idroidID = uid;
+    BOOL turned = ((flags >> kTurnShift) & 1) != 0;
+    resolved.idroidDimensions = (CMVideoDimensions){(int32_t)(turned ? h : w), (int32_t)(turned ? w : h)};
+    if ([d respondsToSelector:@selector(captureOutput:willBeginCaptureForResolvedSettings:)])
+      [d captureOutput:output willBeginCaptureForResolvedSettings:resolved];
+    if ([d respondsToSelector:@selector(captureOutput:willCapturePhotoForResolvedSettings:)])
+      [d captureOutput:output willCapturePhotoForResolvedSettings:resolved];
+    if ([d respondsToSelector:@selector(captureOutput:didCapturePhotoForResolvedSettings:)])
+      [d captureOutput:output didCapturePhotoForResolvedSettings:resolved];
+    CGImageRef image = frame ? upright_image(frame.bytes, w, h, flags) : NULL;
+    NSData* jpeg = image ? jpeg_of(image) : nil;
+    NSError* error = nil;
+    IDroidCapturePhoto* photo = [IDroidCapturePhoto alloc];
+    if (jpeg) {
+      photo.idroidJPEG = jpeg;
+      photo.idroidImage = image;  // the photo releases it
+      image = NULL;
+      photo.idroidResolved = resolved;
+      photo.idroidTime = CMClockGetTime(CMClockGetHostTimeClock());
+    } else {
+      error = [NSError errorWithDomain:AVFoundationErrorDomain code:AVErrorUnknown userInfo:nil];
+      say(frame ? @"photo: cannot make the JPEG" : @"photo: no frame yet");
+    }
+    if (image) CGImageRelease(image);
+    if ([d respondsToSelector:@selector(captureOutput:didFinishProcessingPhoto:error:)])
+      [d captureOutput:output didFinishProcessingPhoto:photo error:error];
+    if ([d respondsToSelector:@selector(captureOutput:didFinishCaptureForResolvedSettings:error:)])
+      [d captureOutput:output didFinishCaptureForResolvedSettings:resolved error:error];
   });
 }
 
@@ -468,12 +650,19 @@ static void install(void) {
   }, NO);
   __block IMP o_can_out = replace(S, @selector(canAddOutput:), ^BOOL(id self, AVCaptureOutput* out) {
     if ([out isKindOfClass:[AVCaptureVideoDataOutput class]]) return YES;
+    if ([out isKindOfClass:[AVCapturePhotoOutput class]] && state_of(self, NO).input) return YES;
     return o_can_out ? ((BOOL(*)(id, SEL, id))o_can_out)(self, @selector(canAddOutput:), out) : NO;
   }, NO);
   __block IMP o_add_out = replace(S, @selector(addOutput:), ^(id self, AVCaptureOutput* out) {
     if ([out isKindOfClass:[AVCaptureVideoDataOutput class]]) {
       IDroidSessionState* st = state_of(self, YES);
       @synchronized(st) { [st.outputs addObject:out]; }
+    } else if ([out isKindOfClass:[AVCapturePhotoOutput class]]) {
+      IDroidSessionState* st = state_of(self, YES);
+      @synchronized(st) { [st.photoOutputs addObject:out]; }
+      IDroidWeak* w = [IDroidWeak new];
+      w.target = self;
+      objc_setAssociatedObject(out, kSessionKey, w, OBJC_ASSOCIATION_RETAIN);
     }
     @try {
       if (o_add_out) ((void (*)(id, SEL, id))o_add_out)(self, @selector(addOutput:), out);
@@ -483,7 +672,11 @@ static void install(void) {
   }, NO);
   __block IMP o_rm_out = replace(S, @selector(removeOutput:), ^(id self, AVCaptureOutput* out) {
     IDroidSessionState* st = state_of(self, NO);
-    if (st) @synchronized(st) { [st.outputs removeObject:out]; }
+    if (st) @synchronized(st) {
+        [st.outputs removeObject:out];
+        [st.photoOutputs removeObject:out];
+        if (!st.photoOutputs.count) st.last = nil;
+      }
     @try {
       if (o_rm_out) ((void (*)(id, SEL, id))o_rm_out)(self, @selector(removeOutput:), out);
     } @catch (NSException* e) {
@@ -519,6 +712,19 @@ static void install(void) {
     IDroidSessionState* st = state_of(self, NO);
     if (st.input) return st.running;
     return o_running ? ((BOOL(*)(id, SEL))o_running)(self, @selector(isRunning)) : NO;
+  }, NO);
+
+  Class P = [AVCapturePhotoOutput class];
+  __block IMP o_capture = replace(P, @selector(capturePhotoWithSettings:delegate:), ^(id self, AVCapturePhotoSettings* settings,
+                                                                                    id<AVCapturePhotoCaptureDelegate> d) {
+    IDroidWeak* w = objc_getAssociatedObject(self, kSessionKey);
+    IDroidSessionState* st = w.target ? state_of(w.target, NO) : nil;
+    if (st.input) {
+      take_photo(self, st, settings, d);
+      return;
+    }
+    if (o_capture)
+      ((void (*)(id, SEL, id, id))o_capture)(self, @selector(capturePhotoWithSettings:delegate:), settings, d);
   }, NO);
 
   Class L = [AVCaptureVideoPreviewLayer class];

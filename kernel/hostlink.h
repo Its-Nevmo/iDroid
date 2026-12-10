@@ -51,7 +51,9 @@
 // u8 on, u8 facing (0 back, 1 front), u16 width, u16 height, u16 frames a second. The
 // socket's client gets each change as u32 'IDCC', u32 on, u32 facing, u32 width, u32 height,
 // u32 fps (and the current state as it connects); while on, it sends frames, each a 24-byte
-// header, u32 'IDCF', u32 width, u32 height, u32 format (kCameraNV12), u64 nanoseconds of
+// header, u32 'IDCF', u32 width, u32 height, u32 format (kCameraNV12 in the low byte; bits
+// 8-9: quarter turns clockwise that make the picture upright on the phone held upright,
+// kCameraTurnShift; bit 10: mirrored, a front camera's, kCameraMirrored), u64 nanoseconds of
 // CLOCK_MONOTONIC when the sensor took it, then width * height * 3 / 2 bytes of NV12 (the
 // luma plane, then interleaved Cb Cr at half size), in the sensor's orientation. The guest
 // reads each frame from the device as the same 24-byte header in one record, then the
@@ -125,6 +127,7 @@ int mic_open(bool cloexec);
 // to read. Neither waits. -1 with errno on failure.
 inline constexpr char kCameraDevice[] = "/dev/idroid-camera";
 inline constexpr uint32_t kCameraNV12 = 0;
+inline constexpr uint32_t kCameraTurnShift = 8, kCameraMirrored = 1u << 10;
 inline constexpr uint32_t kCameraChunk = 32768;
 inline constexpr uint32_t kCameraMaxSide = 4096;
 int camera_open(bool cloexec);
