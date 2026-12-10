@@ -46,6 +46,8 @@ final class CameraLink {
     private static final int CONTROL = 0x43434449;  // 'IDCC'
     private static final int FRAME = 0x46434449;    // 'IDCF'
     private static final int LENS = 0x5a434449;     // 'IDCZ': zoom and focus point
+    private static final int REFUSED = 0x44434449;  // 'IDCD': no camera for iOS, and why
+    private static final int NO_PERMISSION = 1, NO_CAMERA = 2;
     private static final int NV12 = 0;              // kCameraNV12
     private static final int TURN_SHIFT = 8, MIRRORED = 1 << 10;  // kCameraTurnShift, kCameraMirrored
     private static final int HEADER = 24;
@@ -115,6 +117,7 @@ final class CameraLink {
                             ask.run();
                         }
                         Log.i(TAG, "camera link: iOS asks for the camera, without the CAMERA permission");
+                        refuse(s.getOutputStream(), NO_PERMISSION);
                         continue;
                     }
                     capture = new Capture(context, s.getOutputStream(), front, width, height, fps);
@@ -132,6 +135,15 @@ final class CameraLink {
             } catch (InterruptedException e) {
                 return;
             }
+        }
+    }
+
+    /** Tells iOS's side that it gets no camera, and why (kernel/hostlink.h). */
+    static void refuse(OutputStream out, int why) throws IOException {
+        byte[] m = new byte[HEADER];
+        ByteBuffer.wrap(m).order(ByteOrder.LITTLE_ENDIAN).putInt(REFUSED).putInt(why);
+        synchronized (out) {
+            out.write(m);
         }
     }
 
@@ -173,6 +185,7 @@ final class CameraLink {
                 String id = pick(cameras, front);
                 if (id == null) {
                     Log.w(TAG, "camera link: no " + (front ? "front" : "back") + " camera");
+                    try { refuse(out, NO_CAMERA); } catch (IOException ignored) { }
                     return;
                 }
                 chars = cameras.getCameraCharacteristics(id);
@@ -326,7 +339,9 @@ final class CameraLink {
                     frame[at++] = v.get(i);
                 }
             }
-            out.write(frame);
+            synchronized (out) {
+                out.write(frame);
+            }
         }
 
         void finish() {

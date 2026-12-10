@@ -265,6 +265,13 @@ was there before stays in iOS). "Add to iOS Photos" in Android's share sheet put
 videos into iOS's photo library (the `photos` module of `idroid-hostd`, PhotoKit). "photos" in
 `files/guest-off` switches both off. Experimental: not yet tested on a device.
 
+**Now Playing**: what iOS plays (Music, Podcasts, any app with Now Playing info) shows in
+Android's media controls, with artwork, and their buttons, the lock screen's and a headset's
+control it: the `nowplaying` module of `idroid-hostd` reads MediaRemote and sends its commands,
+and the app's `NowPlaying` keeps a media session. While iOS plays, its sound goes on when the
+app leaves the screen, until it stops. "nowplaying" in `files/guest-off` switches it off.
+Experimental: not yet tested on a device.
+
 **Haptics** are experimental: the speaker's driver also gives the audio server a haptic
 actuator, an output device named "Haptics" that is never a default. What is played to it is
 reduced to a strength per IO cycle and written to `/dev/idroid-haptic`; ikernel's haptic link

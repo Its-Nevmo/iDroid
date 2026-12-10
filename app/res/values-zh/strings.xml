@@ -104,6 +104,11 @@
 
     <string name="notification_channel">固件下载</string>
     <string name="ios_notification_channel">iOS 通知</string>
+    <string name="ios_media_channel">iOS 正在播放</string>
+    <string name="media_previous">上一首</string>
+    <string name="media_play">播放</string>
+    <string name="media_pause">暂停</string>
+    <string name="media_next">下一首</string>
     <string name="notification_title">正在下载 iOS 固件</string>
     <!-- 安装分享给 iDroid 或用它打开的 IPA 文件（InstallActivity、Installer）。 -->
     <string name="ipa_target">安装到 iOS</string>

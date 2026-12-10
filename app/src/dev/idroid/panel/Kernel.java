@@ -53,7 +53,7 @@ final class Kernel {
         cmd.add(ikernel);
         cmd.add("--root");
         cmd.add(new File(home, "root").getPath());
-        GuestFiles.install(c, new File(home, "root"));  // the speaker's driver, the app installer
+        GuestFiles.install(c, new File(home, "root"));  // the speaker's driver, the app installer, an 8-bit framebuffer
         Locales.apply(c, new File(home, "root"));  // Android's time zone, languages, clock format
         firstBootOnCpu = Setup.firstBoot(c) && Gpu.wanted(c, home);
         if (firstBootOnCpu) Log.i(TAG, "first boot of this Data volume: on the CPU, then again on the GPU");
