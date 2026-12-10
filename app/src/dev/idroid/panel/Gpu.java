@@ -142,7 +142,8 @@ final class Gpu {
             air.mkdirs();
             b.environment().put("REIMS_VGPU_REFUSED_AIR_DIR", air.getPath());
         }
-        if (effectsTrial(home)) b.environment().put("IDROID_ALPHA_OPAQUE", "1");
+        if (trial(home, "effects")) b.environment().put("IDROID_ALPHA_OPAQUE", "1");
+        if (trial(home, "raster-order")) b.environment().put("IDROID_RASTER_ORDER", "1");
         }
     /** SoCs whose GPU lacks VK_EXT_attachment_feedback_loop_layout where Core Animation's
      *  two-plane XR passes have been seen to abort backboardd. */
@@ -153,15 +154,22 @@ final class Gpu {
     }
 
     /**
-     * A trial of Core Animation's luma boost and backdrop compute on a GPU without the feedback
-     * loop (the Adreno 750), asked for with an empty file files/gpu-effects: they are left on, and
-     * metal2vulkan reads a two-plane target's destination alpha as opaque (IDROID_ALPHA_OPAQUE)
-     * rather than refuse the pipelines that read it. If the boot then stops at the Apple logo,
-     * delete the file (adb shell run-as dev.idroid.panel rm files/gpu-effects) and send
-     * files/gpu-host.log and files/gpu/refused-air.
+     * Trials on a GPU without the feedback loop (the Adreno 750), asked for by word, one a line,
+     * in files/gpu-trials (adb shell run-as dev.idroid.panel sh -c 'echo effects >>
+     * files/gpu-trials'), off again by deleting the word or the file:
+     * <ul>
+     * <li>effects: Core Animation's luma boost and backdrop compute stay on (PR #8 turns them
+     *   off), and metal2vulkan reads a two-plane target's destination alpha as opaque
+     *   (IDROID_ALPHA_OPAQUE) rather than refuse the pipelines that read it.
+     * <li>raster-order: a colour read at the fragment's own pixel through an input attachment is
+     *   ordered against the same draw's earlier writes (IDROID_RASTER_ORDER, where the driver
+     *   offers VK_EXT_rasterization_order_attachment_access): the speckled rounded corners.
+     * </ul>
+     * If a boot then stops at the Apple logo, delete the file and send files/gpu-host.log and
+     * files/gpu/refused-air.
      */
-    static boolean effectsTrial(File home) {
-        return noFeedbackLoop() && new File(home, "gpu-effects").exists();
+    static boolean trial(File home, String word) {
+        return noFeedbackLoop() && Kernel.lines(new File(home, "gpu-trials")).contains(word);
     }
 
     /** What scripts/boot-gpu.sh gives ikernel, and why, is said there. */
@@ -178,7 +186,7 @@ final class Gpu {
                     "--guest-env", "CA_DISABLE_BACKDROP_COMPUTE=1");
             return o;
         }
-        if (noFeedbackLoop() && !effectsTrial(Kernel.home(c))) {
+        if (noFeedbackLoop() && !trial(Kernel.home(c), "effects")) {
             // Core Animation's luma boost and backdrop compute draw into its two-plane XR
             // target and read it back (luma_boost_lph, inplace_copy_lph): framebuffer fetch,
             // which metal2vulkan refuses without VK_EXT_attachment_feedback_loop_layout, and a
