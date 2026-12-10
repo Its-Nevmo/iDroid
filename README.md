@@ -220,6 +220,12 @@ in `/private/var/idroid` in the root: the app sees what iOS writes at once (inot
 daemon picks up what the app writes within a second. The daemon runs, as root, only where
 the app carries it.
 
+**Notifications** iOS shows on the phone itself (alarms, timers, reminders, apps' local
+notifications; there is no push) go to Android's shade while iOS is not on the screen: the
+`notifications` module of `idroid-hostd` observes BulletinBoard (`BBObserver`) and writes the
+last ones to `/private/var/idroid/notifications`, and the app posts what is new, with the
+notification permission. Experimental: not yet tested on a device.
+
 **The panel link** (`kernel/hostlink.h`) is how the screen leaves `ikernel`: a TCP socket
 on 127.0.0.1:27042 served by the process that owns the framebuffer (backboardd). Frames
 (when the picture changes, at most 30 a second) and the panel's power state go out;
