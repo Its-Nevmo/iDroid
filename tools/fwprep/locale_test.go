@@ -44,7 +44,8 @@ func TestApplyLocale(t *testing.T) {
 	if err := os.Symlink("/var/db/timezone/zoneinfo", filepath.Join(root, "usr/share/zoneinfo")); err != nil {
 		t.Fatal(err)
 	}
-	want := localeSettings{TimeZone: "America/Chicago", Locale: "en_US", Languages: []string{"en-US", "de-DE"}, Hour24: "yes", Dark: "yes"}
+	want := localeSettings{TimeZone: "America/Chicago", Locale: "en_US", Languages: []string{"en-US", "de-DE"}, Hour24: "yes", Dark: "yes",
+		TextSize: "UICTContentSizeCategoryXL", ReduceMotion: "yes", BoldText: "no"}
 	if err := applyLocale(root, want); err != nil {
 		t.Fatal(err)
 	}
@@ -61,6 +62,13 @@ func TestApplyLocale(t *testing.T) {
 	style := readDict(t, filepath.Join(prefs, "com.apple.uikitservices.userInterfaceStyleMode.plist"))
 	if v, ok := style["UserInterfaceStyleMode"].(uint64); !ok || v != 2 {
 		t.Fatalf("style %#v", style)
+	}
+	if ui := readDict(t, filepath.Join(prefs, "com.apple.UIKit.plist")); ui["UIPreferredContentSizeCategoryName"] != "UICTContentSizeCategoryXL" {
+		t.Fatalf("text size %#v", ui)
+	}
+	if ax := readDict(t, filepath.Join(prefs, "com.apple.Accessibility.plist")); ax["ReduceMotionEnabled"] != true ||
+		ax["EnhancedTextLegibilityEnabled"] != false {
+		t.Fatalf("accessibility %#v", ax)
 	}
 
 	// A change made in iOS stays while Android's settings are the same.
@@ -85,7 +93,7 @@ func TestApplyLocale(t *testing.T) {
 
 func TestApplyLocaleRejects(t *testing.T) {
 	for _, s := range []localeSettings{{TimeZone: "../../etc"}, {TimeZone: "/abs"}, {Locale: "en US"},
-		{Languages: []string{"en-US", "x;y"}}, {Hour24: "maybe"}} {
+		{Languages: []string{"en-US", "x;y"}}, {Hour24: "maybe"}, {TextSize: "huge"}, {BoldText: "1"}} {
 		if err := applyLocale(t.TempDir(), s); err == nil {
 			t.Errorf("%#v accepted", s)
 		}
