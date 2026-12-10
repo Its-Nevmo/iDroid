@@ -414,6 +414,40 @@ const installerJobKey = "/System/Library/LaunchDaemons/dev.idroid.installd.plist
 const dnsJobKey = "/System/Library/LaunchDaemons/dev.idroid.dns.plist"
 const mdnsJobKey = "/System/Library/LaunchDaemons/com.apple.mDNSResponder.plist"
 const locationJobKey = "/System/Library/LaunchDaemons/dev.idroid.location.plist"
+const cameraProbeJobKey = "/System/Library/LaunchDaemons/dev.idroid.camprobe.plist"
+
+// cameraProbeJob runs the camera link's probe (guest/camera) once a boot. It exits at once
+// unless the app's user has asked for a probe (docs/camera.md), so it opens no camera on its own.
+func cameraProbeJob() map[string]any {
+	return map[string]any{
+		"Label":            "dev.idroid.camprobe",
+		"ProgramArguments": []any{"/usr/libexec/idroid-camprobe"},
+		"UserName":         "root",
+		"RunAtLoad":        true,
+		"ProcessType":      "Background",
+	}
+}
+
+// ensureCameraProbe adds the probe's job where the probe is installed and takes it out where
+// it is not. Reports whether it changed the jobs.
+func ensureCameraProbe(root string, lds map[string]any) (bool, error) {
+	_, err := os.Stat(filepath.Join(root, "usr/libexec/idroid-camprobe"))
+	if err != nil && !os.IsNotExist(err) {
+		return false, err
+	}
+	if err == nil {
+		if want := cameraProbeJob(); !reflect.DeepEqual(lds[cameraProbeJobKey], want) {
+			lds[cameraProbeJobKey] = want
+			return true, nil
+		}
+		return false, nil
+	}
+	if lds[cameraProbeJobKey] != nil {
+		delete(lds, cameraProbeJobKey)
+		return true, nil
+	}
+	return false, nil
+}
 
 // locationd is in launchdDisabledLabels: nothing has a location without the location bridge
 // (guest/location), which brings it back, on demand, where the app carries the bridge.
@@ -579,7 +613,11 @@ func ensureOwnJobs(root string) error {
 	if err != nil {
 		return err
 	}
-	if !changed && !located {
+	probed, err := ensureCameraProbe(root, lds)
+	if err != nil {
+		return err
+	}
+	if !changed && !located && !probed {
 		return nil
 	}
 	lds[installerJobKey] = want

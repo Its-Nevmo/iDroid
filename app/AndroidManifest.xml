@@ -19,6 +19,10 @@
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <!-- iOS's microphone is this device's (MicLink), while iOS is on the screen and takes input. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- iOS's camera is this device's (CameraLink, experimental), only while a guest program asks
+         for frames: the permission is asked for then, not at start. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
 
     <application
         android:label="iDroid"

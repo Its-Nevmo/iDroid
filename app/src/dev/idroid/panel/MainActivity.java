@@ -26,6 +26,7 @@ public final class MainActivity extends Activity {
     private PanelLink link;
     private AudioLink sound;
     private MicLink mic;
+    private CameraLink camera;
     private PanelView panel;
     private HomeReady homeReady;
     private Location location;
@@ -198,6 +199,8 @@ public final class MainActivity extends Activity {
         sound.start();
         mic = new MicLink(this);  // records only while iOS takes input, and only if permitted
         mic.start();
+        // Opens the camera only while a guest program asks for frames; asks for the permission then.
+        startCamera();
         if (Location.permitted(this)) location.start(this);
         // Asked once a showing, together: a refusal is not asked again until the next.
         java.util.ArrayList<String> ask = new java.util.ArrayList<>();
@@ -216,17 +219,29 @@ public final class MainActivity extends Activity {
     private boolean askedMic;
 
     private static final int LOCATION_REQUEST = 1;
+    private static final int CAMERA_REQUEST = 2;
+
+    private void startCamera() {
+        camera = new CameraLink(this, () -> runOnUiThread(() ->
+                requestPermissions(new String[] {android.Manifest.permission.CAMERA}, CAMERA_REQUEST)));
+        camera.start();
+    }
 
     @Override
     public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
         if (request == LOCATION_REQUEST && Location.permitted(this)) location.start(this);
+        if (request == CAMERA_REQUEST && CameraLink.permitted(this) && camera != null) {
+            camera.stop();  // a new connection hears the guest's ask again, now with the permission
+            startCamera();
+        }
     }
 
     @Override
     protected void onStop() {
         location.stop();
         unregisterReceiver(battery);
+        camera.stop();
         mic.stop();
         sound.stop();
         link.stop();
