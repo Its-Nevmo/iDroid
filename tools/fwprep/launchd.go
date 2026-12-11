@@ -16,7 +16,7 @@ import (
 // Bump whenever launchdDisabledLabels, launchdDisabledAppExtensions, or
 // launchdCoreKeepLabels changes so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v5-f2\n"
+const launchdPruneVersion = "p1-2-v5-f3\n"
 
 // Daemons disabled in /private/var/db/com.apple.xpc.launchd/disabled.plist and removed
 // from /System/Library/xpc/launchd.plist. Covers hardware drivers absent on Android,
@@ -695,6 +695,11 @@ func ownJobs(root string, lds map[string]any) (bool, error) {
 			"ProgramArguments": []any{"/usr/libexec/idroid-dns"},
 			"UserName":         "mobile",
 			"MachServices":     map[string]any{service: true},
+			// Up from boot: DNS-SD's local socket (/var/run/mDNSResponder, tiann/iDroid#210) is
+			// bound by the daemon itself, and a client that connects there first (getaddrinfo)
+			// would otherwise find nothing until something asked for the Mach service.
+			"RunAtLoad": true,
+			"KeepAlive": true,
 		}
 		changed = changed || services[service] != nil || !reflect.DeepEqual(lds[dnsJobKey], job)
 		delete(services, service)
