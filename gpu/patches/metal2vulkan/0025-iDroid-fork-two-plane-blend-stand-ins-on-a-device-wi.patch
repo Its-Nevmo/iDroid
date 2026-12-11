@@ -1,0 +1,91 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 13:16:26 +0000
+Subject: [PATCH] iDroid fork: two-plane blend stand-ins on a device without
+ raster order
+
+Upstream #152 (0020) lowers an uncovered RGB10A8_2P_XR10 blend in the
+fragment shader only where VK_EXT_rasterization_order_attachment_access's
+colour feature is enabled, and refuses it elsewhere. The fork's stand-in
+(0023) stepped aside wherever shader_blend_supported() held, which does
+not look at the device: on the Adreno 750, which has no raster order,
+those blends were refused again, and a refused pipeline ends WebKit's GPU
+process (Safari's white pages).
+
+DeviceProfile::of notes, per process, whether a profile lacks the
+feature; two_plane_stand_in then stands in for every uncovered blend
+there. Android only, as the stand-ins are; IDROID_TWO_PLANE_EXACT=1 (the
+app's "two-plane-blend" in files/guest-off) still refuses them.
+
+Upstream-Status: Inappropriate [iDroid's stand-in policy]
+Signed-off-by: Claude <noreply@anthropic.com>
+---
+ crates/metal2vulkan/src/device/profile.rs     |  4 ++++
+ .../src/pipeline/extended_blend.rs            |  6 ++++--
+ .../metal2vulkan/src/pipeline/lower_inputs.rs | 21 +++++++++++++++++++
+ 3 files changed, 29 insertions(+), 2 deletions(-)
+
+diff --git a/crates/metal2vulkan/src/device/profile.rs b/crates/metal2vulkan/src/device/profile.rs
+index 838a8c8dd1ad77731a35b5854613656691745334..59d013bcef34ce683203378c1b84e5e7bb63a284 100644
+--- a/crates/metal2vulkan/src/device/profile.rs
++++ b/crates/metal2vulkan/src/device/profile.rs
+@@ -72,6 +72,10 @@ impl DeviceProfile {
+     /// fingerprint is a function of the fields, so holding them together is what keeps it true of
+     /// them. A test's edit goes through `edit`, which only the crate's tests build.
+     pub(crate) fn of(fields: ProfileFields) -> DeviceProfile {
++        // iDroid: whether this device's two-plane blends can be lowered in the shader.
++        crate::pipeline::lower_inputs::idroid_note_profile(fields.enabled.features.contains(
++            &crate::device::requirements::VkFeature::RasterizationOrderColorAttachmentAccess,
++        ));
+         let fingerprint = fingerprint_of(&fields);
+         DeviceProfile {
+             fields,
+diff --git a/crates/metal2vulkan/src/pipeline/extended_blend.rs b/crates/metal2vulkan/src/pipeline/extended_blend.rs
+index bada81878eaa887ae0020c2900fbcd1291ec33a4..62dc185d435af140c77b8887abe93ec5e42e9ae1 100644
+--- a/crates/metal2vulkan/src/pipeline/extended_blend.rs
++++ b/crates/metal2vulkan/src/pipeline/extended_blend.rs
+@@ -399,8 +399,10 @@ pub(crate) fn two_plane_stand_in(
+     use BlendFactor as F;
+     // Upstream #152 lowers most uncovered blends exactly in the fragment shader
+     // ([`shader_blend_supported`]); a stand-in is left for those it refuses (the blend color, a
+-    // second output's factors).
+-    if !planes(pf) || covered(pf, b) || shader_blend_supported(pf, b) {
++    // second output's factors), and for every uncovered blend on a device without raster order
++    // (the Adreno 750), where #152 refuses them all.
++    let shader = shader_blend_supported(pf, b) && !crate::pipeline::lower_inputs::idroid_unordered();
++    if !planes(pf) || covered(pf, b) || shader {
+         return None;
+     }
+     let source = |f: BlendFactor| match f {
+diff --git a/crates/metal2vulkan/src/pipeline/lower_inputs.rs b/crates/metal2vulkan/src/pipeline/lower_inputs.rs
+index 6a86349a7f94a7d5e8efeb01175d9eff7bc69b21..7925377c9e910b9bc64f20a669b3ffb4f07a319c 100644
+--- a/crates/metal2vulkan/src/pipeline/lower_inputs.rs
++++ b/crates/metal2vulkan/src/pipeline/lower_inputs.rs
+@@ -984,6 +984,27 @@ fn idroid_two_plane_stand_ins() -> bool {
+     })
+ }
+ 
++/// iDroid: a device profile without `VK_EXT_rasterization_order_attachment_access`'s colour
++/// feature was made in this process ([`idroid_note_profile`]): upstream #152's shader-lowered
++/// two-plane blends need it, so there they are refused, and the stand-in takes their place
++/// (`pipeline::extended_blend::two_plane_stand_in`).
++static IDROID_UNORDERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++
++/// iDroid: notes a device profile made in this process, `ordered` where it enables the colour
++/// feature of `VK_EXT_rasterization_order_attachment_access` (`DeviceProfile::of`).
++pub(crate) fn idroid_note_profile(ordered: bool) {
++    if !ordered {
++        IDROID_UNORDERED.store(true, std::sync::atomic::Ordering::Relaxed);
++    }
++}
++
++/// iDroid: whether a device profile of this process lacks raster order ([`idroid_note_profile`]).
++/// Android alone, as the stand-ins are ([`idroid_two_plane_stand_ins`]): a host's tests make
++/// profiles of both kinds in one process.
++pub(crate) fn idroid_unordered() -> bool {
++    cfg!(target_os = "android") && IDROID_UNORDERED.load(std::sync::atomic::Ordering::Relaxed)
++}
++
+ /// iDroid: one line on the host's standard error (gpu-host.log) for each Metal blend a stand-in
+ /// takes the place of, the first time.
+ fn idroid_log_stand_in(metal: &ExtendedUnormBlend, s: &ExtendedUnormBlend) {
