@@ -897,20 +897,19 @@ void add_backlight() {
   d.push_back({"IODisplayParameters", params});
 }
 
-// Top-level keys of `from` into `into`, replacing those it has.
-void merge_props(Value& into, const Value& from) {
+// Values of `from` into `into` only where `into` has the key with a value of the same type:
+// what a client sets never adds a key or changes a number into something else. backboardd
+// reads the shim's properties too, and aborted on an array where it takes a number
+// ("-[__NSFrozenArrayM floatValue]") once everything clients set was given back.
+void merge_known(Value& into, const Value& from) {
   if (into.t != Value::kDict || from.t != Value::kDict) return;
-  for (const auto& kv : from.dict) {
-    bool done = false;
+  for (const auto& kv : from.dict)
     for (auto& have : into.dict)
       if (have.first == kv.first) {
-        if (have.second.t == Value::kDict && kv.second.t == Value::kDict) merge_props(have.second, kv.second);
-        else have.second = kv.second;
-        done = true;
+        if (have.second.t == Value::kDict && kv.second.t == Value::kDict) merge_known(have.second, kv.second);
+        else if (have.second.t == kv.second.t) have.second = kv.second;
         break;
       }
-    if (!done) into.dict.push_back(kv);
-  }
 }
 
 // What clients have set, over the registry's own properties.
@@ -930,7 +929,7 @@ void read_backlight(Value& props) {
   if (bytes.empty()) return;
   Value set;
   if (!BinParser(bytes.data(), bytes.size()).parse(&set)) return;
-  merge_props(props, set);
+  merge_known(props, set);
 }
 
 // A client sets properties of the backlight: `bytes` as it sent them (XML or binary).
@@ -943,10 +942,22 @@ void set_backlight(const std::string& bytes) {
   if (log_on(Log::kLoad)) ILOG(kLoad, "backlight: a client sets %s", describe(in).c_str());
   BacklightShared* b = backlight_shared();
   if (!b) return;
-  Value all;
-  all.t = Value::kDict;
+  // Only the brightness: IODisplayParameters, the one key this service answers for.
+  const Value* params = nullptr;
+  for (const auto& kv : in.dict)
+    if (kv.first == "IODisplayParameters" && kv.second.t == Value::kDict) params = &kv.second;
+  if (!params) return;
+  Value all = g_nodes[g_backlight].props;  // what the registry has, with what was set before
   read_backlight(all);
-  merge_props(all, in);
+  Value only;
+  only.t = Value::kDict;
+  only.dict.push_back({"IODisplayParameters", *params});
+  merge_known(all, only);
+  Value keep;
+  keep.t = Value::kDict;
+  for (const auto& kv : all.dict)
+    if (kv.first == "IODisplayParameters") keep.dict.push_back(kv);
+  all = keep;
   std::vector<uint8_t> out = serialize(all);
   if (out.size() > sizeof b->props) {
     ILOG(kLoad, "backlight: %zu bytes of properties: not kept", out.size());
