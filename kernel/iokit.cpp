@@ -44,7 +44,9 @@ namespace idroid::iokit {
 
 bool g_motion_enabled = true;    // --no-motion (guest-off "motion"): the host's samples are dropped
 bool g_rotation_enabled = true;  // --no-rotation (guest-off "rotation"): orientation samples are dropped
-bool g_backlight_enabled = true;  // --no-backlight: the display is not the backlight's service
+// --backlight: the display is the backlight's service. Off by default: on v0.4 (b435c9b)
+// backboardd aborts at boot with it ("-[__NSFrozenArrayM floatValue]"), before the Apple logo.
+bool g_backlight_enabled = false;
 bool g_keyboard_enabled = false; // --keyboard: a hardware keyboard service (the host has one attached)
 namespace {
 

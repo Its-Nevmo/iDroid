@@ -146,6 +146,7 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[i], "--no-motion")) iokit::g_motion_enabled = false;
     else if (!strcmp(argv[i], "--no-rotation")) iokit::g_rotation_enabled = false;
     else if (!strcmp(argv[i], "--no-backlight")) iokit::g_backlight_enabled = false;
+    else if (!strcmp(argv[i], "--backlight")) iokit::g_backlight_enabled = true;
     else if (!strcmp(argv[i], "--no-dnssd")) trap::g_dnssd_socket = false;
     else if (!strcmp(argv[i], "--keyboard")) iokit::g_keyboard_enabled = true;
     else if (!strcmp(argv[i], "--camera-apps") && i + 1 < argc)

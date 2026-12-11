@@ -110,7 +110,8 @@ final class Kernel {
         File root = new File(home, "root");
         // iOS's background work at Android's background niceness (threads.h), off by word "qos".
         if (GuestFiles.isOff(root, "qos")) cmd.add("--no-qos-nice");
-        // The display as iOS's backlight (the brightness slider keeps its place), off by word.
+        // The display as iOS's backlight: off unless ikernel.args has --backlight (it stopped
+        // the boot on v0.4); the word in guest-off turns it off even then.
         if (GuestFiles.isOff(root, "backlight")) cmd.add("--no-backlight");
         // getaddrinfo's DNS-SD socket, served by idroid-dns (tiann/iDroid#210), off by word.
         if (GuestFiles.isOff(root, "dnssd")) cmd.add("--no-dnssd");
