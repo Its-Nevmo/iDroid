@@ -16,7 +16,7 @@ import (
 // Bump whenever launchdDisabledLabels, launchdDisabledAppExtensions, or
 // launchdCoreKeepLabels changes so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v5-f3\n"
+const launchdPruneVersion = "p1-2-v5-f4\n"
 
 // Daemons disabled in /private/var/db/com.apple.xpc.launchd/disabled.plist and removed
 // from /System/Library/xpc/launchd.plist. Covers hardware drivers absent on Android,
@@ -207,7 +207,6 @@ var launchdDisabledLabels = []string{
 
 	// Continuity / AirDrop / CarPlay / External Accessories / OTA Assets / Telemetry / Indexers.
 	"com.apple.rapportd",
-	"com.apple.sharingd",
 	"com.apple.cloudpaird",
 	"com.apple.coreservices.useractivityd",
 	"com.apple.carkitd",
@@ -265,7 +264,11 @@ var launchdDisabledLabels = []string{
 //	com.apple.chronod: WidgetKit's timelines. Without it no widget has an entry to draw, and
 //	the Home Screen's and Today View's widgets stay blank (the GPU is not the cause: SwiftUI's
 //	RenderBox draws them on the CPU, RB_DISABLE_GPU=1). Started on demand only (no RunAtLoad).
+//	com.apple.sharingd: besides AirDrop it serves com.apple.sharing.sharesheet, the share
+//	sheet's activities. Without it every app's share sheet comes up empty (tiann/iDroid#471).
+//	Started on demand only, like the rest (no RunAtLoad/KeepAlive).
 var launchdReenabledLabels = []string{
+	"com.apple.sharingd",
 	"com.apple.videocodecd",
 	"com.apple.chronod",
 	"com.apple.nanoregistryd",
