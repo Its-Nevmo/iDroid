@@ -2160,7 +2160,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
       Value m;
       if (!parse_matching(ms, &m)) { out.ret = kIOReturnBadArgument; return true; }
       std::vector<int> found = match_all(m);
-      ILOG(kMissing, "IOKit match %s -> %zu", describe(m).c_str(), found.size());
+      ILOG(kMissing, "IOKit match [pid %d] %s -> %zu", static_cast<int>(proc::self_pid()), describe(m).c_str(), found.size());
       if (rq.id == 2873 || rq.id == 2880) out.ports.push_back(object_port(found.empty() ? -1 : found[0]));
       else out.ports.push_back(iterator_port(found));
       return true;
@@ -2173,7 +2173,8 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
       if (parse_matching(ms, &m) && (type == "IOServiceFirstPublish" || type == "IOServicePublish" ||
                                      type == "IOServiceFirstMatch" || type == "IOServiceMatched"))
         found = match_all(m);
-      ILOG(kMissing, "IOKit notification %s %s -> %zu", type.c_str(), describe(m).c_str(), found.size());
+      ILOG(kMissing, "IOKit notification [pid %d] %s %s -> %zu", static_cast<int>(proc::self_pid()), type.c_str(),
+           describe(m).c_str(), found.size());
       out.ports.push_back(iterator_port(found));
       return true;
     }
@@ -2412,8 +2413,16 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         // A motion sensor's clients set its properties (ReportInterval and the like): noted, to
         // see who they are; the samples come at the app's rate whatever they ask.
         const int target = kind == Kobj::kIoConnect && rq.kobj_data < g_conns.size() ? g_conns[rq.kobj_data].node : node;
-        if (target >= 0 && static_cast<size_t>(target) < g_nodes.size() && is_motion_node(target))
-          ILOG(kLoad, "motion: %s: a client sets its properties", g_nodes[target].name.c_str());
+        if (target >= 0 && static_cast<size_t>(target) < g_nodes.size() && is_motion_node(target)) {
+          // What it sets (ReportInterval and the like, from the HID event system's clients).
+          std::string what = "(no dictionary)";
+          Value set;
+          if (rq.ool_addr && rq.ool_size && rq.ool_size <= 65536 && vm::range_in_guest(rq.ool_addr, rq.ool_size) &&
+              parse_matching(std::string(reinterpret_cast<const char*>(rq.ool_addr), rq.ool_size), &set))
+            what = describe(set);
+          ILOG(kLoad, "motion: %s: pid %d sets %s", g_nodes[target].name.c_str(), static_cast<int>(proc::self_pid()),
+               what.c_str());
+        }
         // The backlight's: kept, and read back by every process (brightness slider).
         if (target >= 0 && target == g_backlight && rq.ool_addr && rq.ool_size && rq.ool_size <= 65536 &&
             vm::range_in_guest(rq.ool_addr, rq.ool_size))
@@ -2432,7 +2441,8 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
     case 2862: {  // io_service_open_extended(owningTask, connect_type, ndr, properties)
       if (!need_node()) return true;
       uint32_t type = rd.u32();
-      ILOG(kMissing, "IOServiceOpen %s type %u", g_nodes[node].cls.c_str(), type);
+      ILOG(kMissing, "IOServiceOpen [pid %d] %s %s type %u", static_cast<int>(proc::self_pid()), g_nodes[node].name.c_str(),
+           g_nodes[node].cls.c_str(), type);
       if (conforms(g_nodes[node], gpu::kServiceClass) && type == gpu::kEventClient) {
         // A shared event's port: no connection of this process's, an object every process
         // that is handed it reads the same.
