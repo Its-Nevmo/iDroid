@@ -8,6 +8,7 @@
 #include <sys/ioctl.h>
 #include <sys/random.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
@@ -18,12 +19,14 @@
 #include <cstdio>
 #include <cstring>
 #include <string_view>
+#include <vector>
 
 #include "darwin.h"
 #include "gen/trap_names.inc"
 #include "kevent.h"
 #include "log.h"
 #include "memobj.h"
+#include "path.h"
 #include "trap.h"
 #include "vm.h"
 #include "wifi.h"
@@ -31,6 +34,9 @@
 namespace idroid { extern char g_exe_path[1024]; }
 
 namespace idroid::trap {
+
+bool g_dnssd_socket = true;
+
 namespace {
 using namespace idroid::gen;
 namespace d = idroid::darwin;
@@ -109,6 +115,89 @@ struct Address {
   }
 };
 
+// DNS-SD's local socket (tiann/iDroid#210). libinfo's getaddrinfo, gethostbyname and the
+// like ask mDNSResponder over a local stream socket at /var/run/mDNSResponder, with the
+// subordinate requests' error sockets passed as SCM_RIGHTS; guest/dns/idroid-dns serves it.
+// The guest has no other local sockets by path: binding or connecting any other path still
+// fails with EAFNOSUPPORT, as the socket call did before. --no-dnssd: none at all.
+constexpr char kDnssdGuestPath[] = "/var/run/mDNSResponder";
+
+// The host path for a Darwin sockaddr_un naming the DNS-SD socket. False for any other.
+bool dnssd_address(uint64_t addr, uint32_t size, sockaddr_un* out) {
+  if (!g_dnssd_socket || size < 3 || size > 106 || !vm::range_in_guest(addr, size)) return false;
+  const auto* src = gp<uint8_t>(addr);
+  if (src[1] != 1) return false;  // AF_UNIX
+  std::string_view path(reinterpret_cast<const char*>(src + 2), strnlen(reinterpret_cast<const char*>(src + 2), size - 2));
+  if (path.starts_with("/private/")) path.remove_prefix(8);
+  if (path != kDnssdGuestPath) return false;
+  out->sun_family = AF_UNIX;
+  int n = snprintf(out->sun_path, sizeof out->sun_path, "%s/private%s", path::root(), kDnssdGuestPath);
+  return n > 0 && size_t(n) < sizeof out->sun_path;
+}
+
+bool is_local_socket(int fd) {
+  int domain = 0;
+  socklen_t len = sizeof domain;
+  return !getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &domain, &len) && domain == AF_UNIX;
+}
+
+// Darwin's control message header: 32-bit length, level and type, data 4-byte aligned.
+// SOL_SOCKET is 0xffff there; SCM_RIGHTS is 1 on both.
+struct DarwinCmsg { uint32_t len; int32_t level, type; };
+constexpr int kDarwinSolSocket = 0xffff;
+constexpr uint32_t darwin_cmsg_align(uint32_t n) { return (n + 3) & ~3u; }
+
+// Descriptors a local socket's send passes, from Darwin's control messages to Linux's.
+// Anything but SCM_RIGHTS is refused, as all control messages on local sockets were.
+int local_control_out(uint64_t control, uint32_t control_len, std::vector<uint8_t>* out) {
+  if (!vm::range_in_guest(control, control_len)) return d::EFAULT_;
+  std::vector<int> fds;
+  const uint8_t* p = gp<uint8_t>(control);
+  for (uint32_t at = 0; at + sizeof(DarwinCmsg) <= control_len;) {
+    DarwinCmsg h;
+    memcpy(&h, p + at, sizeof h);
+    if (h.len < sizeof h) break;  // the rest of the buffer is unused
+    if (at + h.len > control_len) return d::EINVAL_;
+    if (h.level != kDarwinSolSocket || h.type != 1) return d::ENOTSUP_;
+    for (uint32_t k = sizeof h; k + 4 <= h.len; k += 4) {
+      int fd;
+      memcpy(&fd, p + at + k, 4);
+      fds.push_back(fd);
+    }
+    at += darwin_cmsg_align(h.len);
+  }
+  if (fds.empty()) return 0;
+  out->assign(CMSG_SPACE(fds.size() * sizeof(int)), 0);
+  auto* cm = reinterpret_cast<cmsghdr*>(out->data());
+  cm->cmsg_level = SOL_SOCKET;
+  cm->cmsg_type = SCM_RIGHTS;
+  cm->cmsg_len = CMSG_LEN(fds.size() * sizeof(int));
+  memcpy(CMSG_DATA(cm), fds.data(), fds.size() * sizeof(int));
+  return 0;
+}
+
+// Descriptors a local socket's receive got, from Linux's control messages into the guest's
+// buffer as Darwin's. Those that do not fit are closed and the message marked MSG_CTRUNC.
+uint32_t local_control_in(msghdr* msg, uint64_t control, uint32_t cap, bool* truncated) {
+  uint32_t used = 0;
+  for (cmsghdr* cm = CMSG_FIRSTHDR(msg); cm; cm = CMSG_NXTHDR(msg, cm)) {
+    if (cm->cmsg_level != SOL_SOCKET || cm->cmsg_type != SCM_RIGHTS) continue;
+    size_t n = (cm->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+    const int* fds = reinterpret_cast<const int*>(CMSG_DATA(cm));
+    size_t fit = cap > used + sizeof(DarwinCmsg) ? std::min(n, size_t(cap - used - sizeof(DarwinCmsg)) / 4) : 0;
+    if (fit) {
+      DarwinCmsg h{uint32_t(sizeof(DarwinCmsg) + fit * 4), kDarwinSolSocket, 1};
+      memcpy(gp<uint8_t>(control) + used, &h, sizeof h);
+      memcpy(gp<uint8_t>(control) + used + sizeof h, fds, fit * 4);
+      used += darwin_cmsg_align(h.len);
+    }
+    for (size_t k = fit; k < n; ++k) close(fds[k]);
+    if (fit < n) *truncated = true;
+  }
+  if (msg->msg_flags & MSG_CTRUNC) *truncated = true;
+  return std::min(used, cap);
+}
+
 int message_flags(uint32_t flags) {
   return ((flags & 2) ? MSG_PEEK : 0) | ((flags & 0x40) ? MSG_WAITALL : 0) |
          ((flags & 0x80) ? MSG_DONTWAIT : 0);
@@ -155,15 +244,31 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
     // Darwin's control messages on a send (traffic class, ECN, source address) only tune
     // the datagram: it goes without them rather than not at all.
     // Elsewhere (descriptors passed over a local socket) they are refused, as before.
+    std::vector<uint8_t> rights;
     if (h.control_len) {
       int domain = 0;
       socklen_t dlen = sizeof domain;
-      if (getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &domain, &dlen) || (domain != AF_INET && domain != AF_INET6))
+      if (getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &domain, &dlen)) return Sys::fail(d::ENOTSUP_);
+      if (domain == AF_UNIX && g_dnssd_socket) {  // descriptors passed (DNS-SD's error sockets)
+        if (int e = local_control_out(h.control, h.control_len, &rights)) return Sys::fail(e);
+        msg.msg_control = rights.empty() ? nullptr : rights.data();
+        msg.msg_controllen = rights.size();
+      } else if (domain != AF_INET && domain != AF_INET6) {
         return Sys::fail(d::ENOTSUP_);
-      ILOG(kMissing, "sendmsg fd %d: %u control bytes dropped", fd, h.control_len);
+      } else {
+        ILOG(kMissing, "sendmsg fd %d: %u control bytes dropped", fd, h.control_len);
+      }
     }
     int sflags = flags | MSG_NOSIGNAL | (is_inert_ctl(fd) ? MSG_DONTWAIT : 0);
     return host(sendmsg(fd, &msg, sflags));
+  }
+  // A local socket's receive takes passed descriptors where the guest has room for them.
+  alignas(cmsghdr) uint8_t rights[CMSG_SPACE(16 * sizeof(int))];
+  bool local_control = h.control && h.control_len && g_dnssd_socket && is_local_socket(fd) &&
+                       vm::range_in_guest(h.control, h.control_len);
+  if (local_control) {
+    msg.msg_control = rights;
+    msg.msg_controllen = sizeof rights;
   }
   ssize_t r = recvmsg(fd, &msg, flags);
   if (r < 0 && errno == EFAULT) {
@@ -180,10 +285,12 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
     peer.len = msg.msg_namelen;
     peer.write(gp<void>(h.name), &h.name_len);
   }
-  h.control_len = 0;
+  bool ctrunc = false;
+  h.control_len = local_control ? local_control_in(&msg, h.control, h.control_len, &ctrunc) : 0;
   h.flags = ((msg.msg_flags & MSG_OOB) ? 0x1u : 0u) |
             ((msg.msg_flags & MSG_EOR) ? 0x8u : 0u) |
-            ((msg.msg_flags & MSG_TRUNC) ? 0x10u : 0u);
+            ((msg.msg_flags & MSG_TRUNC) ? 0x10u : 0u) |
+            (ctrunc ? 0x20u : 0u);
   return Sys::ok(r);
 }
 
@@ -193,6 +300,13 @@ Sys open_socket(int domain, int type, int protocol) {
         (protocol && protocol != IPPROTO_TCP && protocol != IPPROTO_UDP))
       return Sys::fail(d::EPROTONOSUPPORT_);
     int fd = socket(domain == 2 ? AF_INET : AF_INET6, type, protocol);
+    if (fd >= 0) set_inert_ctl(fd, false);
+    return host(fd);
+  }
+  // Local stream sockets, for DNS-SD's (dnssd_address): any other path is refused at bind
+  // or connect.
+  if (domain == 1 && g_dnssd_socket && type == SOCK_STREAM && !protocol) {
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd >= 0) set_inert_ctl(fd, false);
     return host(fd);
   }
@@ -259,7 +373,8 @@ Sys accept_socket(int fd, uint64_t dst, uint64_t len) {
   // Through the loopback interface everything is the device's own, whatever address it used.
   char dev[16] = {};
   socklen_t dev_len = sizeof dev;
-  bool local = !getsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, dev, &dev_len) && !strcmp(dev, "lo");
+  bool local = (!getsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, dev, &dev_len) && !strcmp(dev, "lo")) ||
+               peer.storage.ss_family == AF_UNIX;
   if (!local && !loopback(peer.storage)) {
     close(conn);
     return Sys::fail(d::err(ECONNABORTED));
@@ -658,6 +773,24 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
       return true;
     }
     case B_bind: case B_connect: case B_connect_nocancel: {
+      sockaddr_un local{};
+      if (dnssd_address(a[1], a[2], &local)) {
+        if (n == B_bind && !std::string_view(g_exe_path).ends_with("/idroid-dns")) {
+          *out = Sys::fail(d::EAFNOSUPPORT_);  // launchd's own socket for mDNSResponder's job: none, as before
+        } else if (n == B_bind) {
+          unlink(local.sun_path);  // what an earlier boot left
+          *out = host(bind(fd, reinterpret_cast<sockaddr*>(&local), sizeof local));
+          if (!out->err) chmod(local.sun_path, 0666);
+        } else {
+          *out = host(connect(fd, reinterpret_cast<sockaddr*>(&local), sizeof local));
+        }
+        // Once a process, so that a boot's log shows who resolved through it.
+        static bool said;
+        if (!said) logf("ikernel: dnssd: %s %s by %s: %s", n == B_bind ? "bind" : "connect",
+                        kDnssdGuestPath, g_exe_path, out->err ? "failed" : "ok");
+        said = true;
+        return true;
+      }
       Address addr;
       int e = addr.read(a[1], a[2]);
       if (e == d::EAFNOSUPPORT_ && n != B_bind && gp<uint8_t>(a[1])[1] == 32)
