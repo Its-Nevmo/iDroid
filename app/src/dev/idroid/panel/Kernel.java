@@ -98,6 +98,8 @@ final class Kernel {
         if (HardwareKeyboard.wanted(c, root)) cmd.add("--keyboard");  // an attached keyboard, as iOS's
         java.util.List<String> program = lines(new File(home, "ikernel.run"));
         if (program.isEmpty()) cmd.add("/sbin/launchd"); else cmd.addAll(program);
+        File ended = new File(home, "ikernel.reboot");
+        ended.delete();  // what an earlier system said as it ended
         try {
             process = new ProcessBuilder(cmd)
                     .directory(home)
@@ -105,6 +107,7 @@ final class Kernel {
                     .redirectOutput(new File(home, "ikernel.log"))
                     .start();
             Log.i(TAG, "booted: " + ikernel);
+            watchEnd(c.getApplicationContext(), process, ended);
             return State.RUNNING;
         } catch (IOException e) {
             Log.e(TAG, "cannot start ikernel", e);
@@ -165,6 +168,47 @@ final class Kernel {
             if (process != null && process.isAlive()) return true;
         }
         return panelAnswers();
+    }
+
+    /** Called (on no particular thread) when iOS has shut itself down: Power Off in iOS. */
+    static volatile Runnable onHalt;
+
+    /**
+     * iOS's shut down and restart (tiann/iDroid#264): launchd ends them with reboot(), which
+     * ikernel answers by writing ikernel.reboot beside the root ("halt" or "restart") and
+     * ending launchd's process. Then what is left of the system ends, and a restart boots
+     * again; a shut down leaves it off and calls onHalt. Off by the guest-off word "reboot".
+     */
+    private static void watchEnd(Context c, Process p, File ended) {
+        if (GuestFiles.isOff(new File(home(c), "root"), "reboot")) return;
+        Thread t = new Thread(() -> {
+            try {
+                p.waitFor();
+            } catch (InterruptedException e) {
+                return;
+            }
+            String how;
+            try {
+                how = new String(java.nio.file.Files.readAllBytes(ended.toPath()),
+                        java.nio.charset.StandardCharsets.US_ASCII).trim();
+            } catch (IOException e) {
+                return;  // ended otherwise: killed, crashed, or stopped by the app
+            }
+            ended.delete();
+            synchronized (Kernel.class) {
+                if (process != p) return;  // the app has booted again meanwhile
+            }
+            Log.i(TAG, "iOS ended itself: " + how);
+            if ("restart".equals(how)) {
+                reboot(c);
+                return;
+            }
+            shutdown();
+            Runnable r = onHalt;
+            if (r != null) r.run();
+        }, "ikernel-end");
+        t.setDaemon(true);
+        t.start();
     }
 
     /** Powers the phone off: ends every guest process. */

@@ -33,6 +33,7 @@ public final class MainActivity extends Activity {
     private HostBridge host;
     private SystemModes modes;  // iOS's ringer, Low Power Mode and Do Not Disturb follow Android's
     private boolean modesOn;    // started this showing (the guest-off switch: "modes")
+    private Runnable halt;  // Kernel.onHalt while this activity is the one
     private boolean askedLocation;  // once a showing: a refusal is not asked again until the next
 
     @Override
@@ -44,6 +45,12 @@ public final class MainActivity extends Activity {
             return;
         }
         BatteryLink.start(this);  // the phone's battery, for the iOS running here
+        // Power Off in iOS: the system is off, and so is this window (the next start boots it).
+        halt = () -> runOnUiThread(() -> {
+            stopService(new android.content.Intent(this, BackgroundService.class));
+            finishAndRemoveTask();
+        });
+        Kernel.onHalt = halt;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         // The whole screen above Android's navigation bar, which stays shown (a swipe from
         // the bottom edge belongs to iOS's home indicator, not to a hidden bar), under the
@@ -358,5 +365,11 @@ public final class MainActivity extends Activity {
         link = new PanelLink(panel);
         panel.setLink(link);
         super.onStop();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (Kernel.onHalt == halt) Kernel.onHalt = null;
+        super.onDestroy();
     }
 }
