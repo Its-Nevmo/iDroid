@@ -338,6 +338,11 @@ final class Gpu {
         // with "fetch-restart" in files/guest-off (black edges on glass or text would point here).
         if (GuestFiles.isOff(new File(home, "root"), "fetch-restart"))
             b.environment().put("IDROID_FETCH_RESTART_EACH", "1");
+        // Core Animation's memoryless scratch colours that no draw of a kind of pass reads are no
+        // longer stored and loaded at each of those restarts (gpu-host.log: "memoryless colours of
+        // a pass kind"). Stored again with "memoryless-store" in files/guest-off.
+        if (GuestFiles.isOff(new File(home, "root"), "memoryless-store"))
+            b.environment().put("IDROID_MEMORYLESS_STORE", "1");
         // Trials of what upstream #85's ordering of those draws costs here, by word in
         // files/gpu-trials: "fetch-no-restart", no restart before any of them; "fetch-no-split",
         // each drawn whole rather than one triangle at a time.

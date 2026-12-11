@@ -1,0 +1,289 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 23:14:21 +0000
+Subject: [PATCH] iDroid fork: memoryless colours no draw reads are not stored
+ at restarts
+
+On the Adreno 750 every restart upstream #85 makes before a framebuffer-
+fetch draw stores and loads each attachment over the screen; the b93f51a
+device log (1170x2532 passes of A2B10G10R10 4 B, RGBA16F 8 B memoryless,
+R32F 4 B memoryless) puts three quarters of those bytes, up to 98 GB a
+second, on Core Animation's Memoryless colours, which Metal keeps on chip.
+
+The memoryless watch counts, per kind of pass (colour formats, which are
+memoryless, samples, depth), the encoders and whether any draw read a
+memoryless colour by [[color(n)]] or by blending. A kind seen 120 times
+with none read has those colours stored by no rendering and loaded by no
+rendering begun again (their store DONT_CARE, the resumed load
+DONT_CARE). A read after that turns the kind back for good and is logged.
+Single-sample colours without a resolve only. Android only;
+IDROID_MEMORYLESS_STORE=1 keeps them stored. gpu-host.log names each
+kind that stops or starts storing.
+
+Upstream-Status: Inappropriate [iDroid heuristic]
+Signed-off-by: Claude <noreply@anthropic.com>
+---
+ crates/metal2vulkan-runtime/src/pass.rs       |   5 +
+ crates/metal2vulkan-runtime/src/render.rs     |  12 ++
+ .../src/render_encoder.rs                     | 134 +++++++++++++++++-
+ .../metal2vulkan-runtime/src/render_pass.rs   |  14 +-
+ 4 files changed, 163 insertions(+), 2 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
+index 1520ed1f2a9259a9bb05008b6b0bf6e37fafc256..cf0cef048857cbfee4c07202509f98f6f042a3e5 100644
+--- a/crates/metal2vulkan-runtime/src/pass.rs
++++ b/crates/metal2vulkan-runtime/src/pass.rs
+@@ -887,6 +887,10 @@ pub(crate) struct Pass {
+     /// the pass; `None` on a device with the loop, where the pass is a dynamic
+     /// rendering.
+     pub(crate) objects: Option<crate::render_pass::Begun>,
++    /// iDroid: the colour attachments, by Metal index (bit `i` colour `i`), of `Memoryless`
++    /// storage that no draw of a pass of this kind was seen to read (`crate::render_encoder`'s
++    /// memoryless watch): stored and loaded by none of its renderings.
++    pub(crate) idroid_dead: u8,
+ }
+ 
+ #[cfg(test)]
+@@ -1264,6 +1268,7 @@ impl Pass {
+             resolving: any_resolve,
+             positions: None,
+             objects: None,
++            idroid_dead: 0,
+         };
+         let colors = pass.colors.iter().flatten();
+         let resolves = (any_resolve.then(|| colors.clone()).into_iter().flatten())
+diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
+index 01f3c21e687ce1f3b60acb929f66b2eebffdf46a..d49f87bdd07f691bcc87d00614a8f6814eafbf37 100644
+--- a/crates/metal2vulkan-runtime/src/render.rs
++++ b/crates/metal2vulkan-runtime/src/render.rs
+@@ -2127,6 +2127,18 @@ fn is_in_place_only_refusal(error: &Error) -> bool {
+ }
+ 
+ impl RenderCompiled {
++    /// iDroid: the colour attachments, by Metal index (bit `i` colour `i`, below 8), whose
++    /// fixed-function blend reads the destination: blending on, with a channel written.
++    pub(crate) fn idroid_blend_reads(&self) -> u8 {
++        let mut bits = 0u8;
++        for (i, b) in self.fixed.blends.iter().enumerate().take(8) {
++            if b.blend_enable != 0 && !b.color_write_mask.is_empty() {
++                bits |= 1 << i;
++            }
++        }
++        bits
++    }
++
+     /// The translation of `lowered`, a descriptor whose `Function` stages are lowered
+     /// ([`lower_stages`], [`recorded`]) for `content` ([`content`](Self::content)), its fragment
+     /// function fetching the colours of its first through elements holding 2D array views
+diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
+index aa45b07169d72b182ae21c7c65f103ef622752a2..0a4b4db6e08fa381b1127555b6449b286f9821ff 100644
+--- a/crates/metal2vulkan-runtime/src/render_encoder.rs
++++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
+@@ -986,6 +986,9 @@ pub struct RenderCommandEncoder {
+     fetch_split_tail: bool,
+     /// iDroid: a draw was recorded in the current rendering instance ([`Self::pass_drew_here`]).
+     drew_here: bool,
++    /// iDroid: the pass's memoryless colours a draw read, by fetch or by blending (bit `i` colour
++    /// `i`): what `end` tells the memoryless watch (`idroid_memoryless`).
++    idroid_ml_read: u8,
+     /// The pass's set 3, the input attachments, written at its first draw that reads in place.
+     inputs: Option<vk::DescriptorSet>,
+     /// Set 3 is bound in the pass's command buffer, and no bind since may have left it unbound.
+@@ -1092,6 +1095,7 @@ impl CommandBuffer {
+                     in_place_first_pending: true,
+                     fetch_split_tail: false,
+                     drew_here: false,
++                    idroid_ml_read: 0,
+                     inputs: None,
+                     inputs_bound: false,
+                     facts: Facts::default(),
+@@ -1119,6 +1123,10 @@ fn begin(
+     descriptor: &RenderPassDescriptor,
+ ) -> Result<(Pass, vk::CommandBuffer, Option<Lent<Buffer>>), Error> {
+     let mut pass = Pass::check(core, descriptor)?;
++    // iDroid: memoryless colours no pass of this kind was seen to read.
++    if !core.feedback_loop {
++        pass.idroid_dead = idroid_memoryless::dead(&pass);
++    }
+     // Without the loop, the pass renders through render pass objects (`crate::render_pass`).
+     if !core.feedback_loop {
+         pass.objects = Some(crate::render_pass::begun(core, &pass)?);
+@@ -3811,6 +3819,19 @@ impl RenderCommandEncoder {
+         };
+         let compiled = &state.inner.compiled;
+         let draws = &compiled.draws;
++        // iDroid: what this draw reads of the pass's colours.
++        {
++            let mut read = compiled.idroid_blend_reads();
++            for &c in &draws.fetched {
++                if c < 8 {
++                    read |= 1 << c;
++                }
++            }
++            self.idroid_ml_read |= read;
++            if read & self.pass.idroid_dead != 0 {
++                idroid_memoryless::read_after_all(&self.pass);
++            }
++        }
+         if !self.facts.held {
+             self.facts
+                 .find(draws, &self.tables, &self.pass, &self.declared, self.srgb)?;
+@@ -5316,7 +5337,11 @@ impl RenderCommandEncoder {
+             let [w, h] = self.pass.reach;
+             let area = u64::from(w) * u64::from(h) * u64::from(self.pass.layers.max(1));
+             let (mut all, mut memoryless) = (0, 0);
+-            for t in self.pass.targets() {
++            let dead: Vec<vk::Image> = (self.pass.colors.iter().enumerate())
++                .filter(|(i, _)| *i < 8 && self.pass.idroid_dead & (1 << i) != 0)
++                .filter_map(|(_, t)| t.as_ref().map(|t| t.attachment.image))
++                .collect();
++            for t in self.pass.targets().filter(|t| !dead.contains(&t.attachment.image)) {
+                 let bytes = 2 * area * t.texture.texel_bytes();
+                 all += bytes;
+                 if t.texture.idroid_memoryless() {
+@@ -5348,6 +5373,9 @@ impl RenderCommandEncoder {
+         let Some(mut building) = self.building.take() else {
+             return;
+         };
++        if !self.core.feedback_loop {
++            idroid_memoryless::ended(&self.pass, self.idroid_ml_read);
++        }
+         let core = &*self.core;
+         let later = [memory_barrier(Reach::Commands)];
+         let looped = vk::ImageLayout::ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT;
+@@ -5461,6 +5489,110 @@ impl RenderCommandEncoder {
+     }
+ }
+ 
++/// iDroid: the memoryless watch. Core Animation's passes carry `Memoryless` colours (scratch Metal
++/// keeps on chip) that this runtime stores and loads at each rendering restart, three quarters of
++/// what a restart moves on the Adreno 750. For each kind of pass (its colours' formats and which
++/// are memoryless) it counts the encoders and whether any draw read a memoryless colour, by
++/// `[[color(n)]]` or by blending; a kind seen [`idroid_memoryless::SEEN`] times with none read
++/// stores and loads those colours no more (`Pass::idroid_dead`). A read of one after that turns
++/// the kind back for good (that frame's scratch may be lost) and says so in gpu-host.log. Android
++/// only; `IDROID_MEMORYLESS_STORE=1` (the app's "memoryless-store" in files/guest-off) keeps them
++/// stored.
++mod idroid_memoryless {
++    use crate::pass::Pass;
++    use crate::texture::TextureObject as _;
++    use std::collections::HashMap;
++    use std::sync::Mutex;
++
++    /// The encoders of a kind seen with no memoryless colour read before it stores them no more.
++    pub(super) const SEEN: u32 = 120;
++
++    /// Per kind: encoders seen, and whether a memoryless colour was read (for good).
++    static KINDS: Mutex<Option<HashMap<Vec<(i32, bool)>, (u32, bool)>>> = Mutex::new(None);
++
++    fn on() -> bool {
++        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++        *ON.get_or_init(|| {
++            cfg!(target_os = "android")
++                && std::env::var("IDROID_MEMORYLESS_STORE").as_deref() != Ok("1")
++        })
++    }
++
++    /// The pass's memoryless colours, bit `i` colour `i`, and its kind.
++    fn kind(pass: &Pass) -> (u8, Vec<(i32, bool)>) {
++        let mut mask = 0u8;
++        let mut key = Vec::new();
++        for (i, t) in pass.colors.iter().enumerate() {
++            match t {
++                Some(t) => {
++                    let m = t.texture.idroid_memoryless();
++                    // A colour that resolves is read by each rendering's resolve: kept.
++                    if m && i < 8 && t.resolve.is_none() && pass.samples == ash::vk::SampleCountFlags::TYPE_1 {
++                        mask |= 1 << i;
++                    }
++                    key.push((t.attachment.format.as_raw(), m));
++                }
++                None => key.push((0, false)),
++            }
++        }
++        key.push((pass.samples.as_raw() as i32, pass.depth.is_some() || pass.stencil.is_some()));
++        (mask, key)
++    }
++
++    /// The memoryless colours of `pass` to store no more.
++    pub(super) fn dead(pass: &Pass) -> u8 {
++        if !on() {
++            return 0;
++        }
++        let (mask, key) = kind(pass);
++        if mask == 0 {
++            return 0;
++        }
++        let kinds = KINDS.lock().unwrap_or_else(|e| e.into_inner());
++        match kinds.as_ref().and_then(|k| k.get(&key)) {
++            Some(&(seen, false)) if seen >= SEEN => mask,
++            _ => 0,
++        }
++    }
++
++    /// An encoder of `pass` ended, its draws having read `read` of its colours.
++    pub(super) fn ended(pass: &Pass, read: u8) {
++        if !on() {
++            return;
++        }
++        let (mask, key) = kind(pass);
++        if mask == 0 {
++            return;
++        }
++        let mut kinds = KINDS.lock().unwrap_or_else(|e| e.into_inner());
++        let entry = kinds.get_or_insert_with(HashMap::new).entry(key.clone()).or_insert((0, false));
++        if read & mask != 0 && !entry.1 {
++            entry.1 = true;
++            eprintln!("idroid: memoryless colours of a pass kind {key:?} are read: stored at each restart");
++        }
++        entry.0 = entry.0.saturating_add(1);
++        if entry.0 == SEEN && !entry.1 {
++            eprintln!(
++                "idroid: memoryless colours of a pass kind {key:?} unread in {SEEN} encoders: no longer stored"
++            );
++        }
++    }
++
++    /// A draw read a memoryless colour the pass stores no more: the kind stores them again.
++    pub(super) fn read_after_all(pass: &Pass) {
++        let (_, key) = kind(pass);
++        let mut kinds = KINDS.lock().unwrap_or_else(|e| e.into_inner());
++        if let Some(entry) = kinds.get_or_insert_with(HashMap::new).get_mut(&key) {
++            if !entry.1 {
++                entry.1 = true;
++                eprintln!(
++                    "idroid: memoryless colours of a pass kind {key:?} read after they were no longer stored: stored again"
++                );
++            }
++        }
++    }
++}
++
+ /// iDroid: one line on the host's standard error (gpu-host.log) for each of the first 16 kinds of
+ /// pass an interrupt restarted: its render area and each attachment's Vulkan format and texel
+ /// bytes, `m` for one of `Memoryless` storage. What a restart stores and loads, and how much of
+diff --git a/crates/metal2vulkan-runtime/src/render_pass.rs b/crates/metal2vulkan-runtime/src/render_pass.rs
+index 41b5a11b526e351b001668dff092a9a9d1244ed7..37c74e868d89b88c235585e961c5a2004e02d466 100644
+--- a/crates/metal2vulkan-runtime/src/render_pass.rs
++++ b/crates/metal2vulkan-runtime/src/render_pass.rs
+@@ -812,7 +812,19 @@ pub(crate) fn begun(core: &Arc<Core>, pass: &Pass) -> Result<Begun, Error> {
+         depth_stencil,
+         depth_stencil_resolve,
+     };
+-    let resumed = shape.resumed();
++    let mut shape = shape;
++    let mut resumed = shape.resumed();
++    // iDroid: a memoryless colour no draw of such a pass reads is stored by no rendering and
++    // loaded by no rendering begun again (`Pass::idroid_dead`).
++    for (i, at) in shape.colors.iter().enumerate().take(metal.min(8)) {
++        if let Some(at) = at {
++            if pass.idroid_dead & (1 << i) != 0 {
++                shape.attachments[*at as usize].store = vk::AttachmentStoreOp::DONT_CARE;
++                resumed.attachments[*at as usize].store = vk::AttachmentStoreOp::DONT_CARE;
++                resumed.attachments[*at as usize].load = vk::AttachmentLoadOp::DONT_CARE;
++            }
++        }
++    }
+     let begin = kept.pass(core, &shape)?;
+     let resume = match resumed == shape {
+         true => Arc::clone(&begin),
