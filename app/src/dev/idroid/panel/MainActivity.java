@@ -5,8 +5,10 @@ package dev.idroid.panel;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
+import android.os.Build;
 import android.os.Bundle;
 import android.view.KeyEvent;
+import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
@@ -20,6 +22,9 @@ import android.window.OnBackInvokedDispatcher;
  * is no side button (iOS is set not to lock: tools/fwprep/data.go).
  */
 public final class MainActivity extends Activity {
+    /** Wait before re-hiding unexpectedly visible bars so transient swipe peeks are not fought. */
+    private static final long IMMERSIVE_REHIDE_DELAY_MS = 2000;
+
     private PanelLink link;
     private AudioLink sound;
     private MicLink mic;
