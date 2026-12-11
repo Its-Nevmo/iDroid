@@ -773,7 +773,11 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
         } else {
           *out = host(connect(fd, reinterpret_cast<sockaddr*>(&local), sizeof local));
         }
-        ILOG(kTrap, "  %s %s: %d", n == B_bind ? "bind" : "connect", local.sun_path, out->err);
+        // Once a process, so that a boot's log shows who resolved through it.
+        static bool said;
+        if (!said) logf("ikernel: dnssd: %s %s by %s: %s", n == B_bind ? "bind" : "connect",
+                        kDnssdGuestPath, g_exe_path, out->err ? "failed" : "ok");
+        said = true;
         return true;
       }
       Address addr;
