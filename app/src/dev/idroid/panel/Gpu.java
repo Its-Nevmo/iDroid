@@ -326,6 +326,11 @@ final class Gpu {
         // files/guest-off, which refuses them again.
         if (GuestFiles.isOff(new File(home, "root"), "two-plane-blend"))
             b.environment().put("IDROID_TWO_PLANE_EXACT", "1");
+        // Textures of 4:2:0 YCbCr over '420f'/'420v' surfaces (YCBCR8_420_2P, Photos' thumbnails)
+        // are held as their two planes. Off: "ycbcr420" in files/guest-off, which leaves them
+        // unbuilt again, as before: an A/B for Photos' grid, whose thumbnails show squeezed.
+        if (GuestFiles.isOff(new File(home, "root"), "ycbcr420"))
+            b.environment().put("IDROID_NO_YCBCR420", "1");
         // A Core Animation draw that reads its own target (glass, blur and vibrancy layers) on a
         // GPU without raster order is drawn one triangle at a time (upstream #85); before each such
         // draw the pass was ended and begun again, storing and loading every attachment of the
