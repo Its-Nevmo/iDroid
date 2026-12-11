@@ -71,6 +71,7 @@ static void start(dispatch_queue_t queue) {
       return;
     }
     if (g_sent < 0) idhost_log(kName, "first level %.3f", v);
+    else idhost_log(kName, "level %.3f", v);  // the slider's moves, to see whether iOS keeps them
     g_sent = v;
   });
 }

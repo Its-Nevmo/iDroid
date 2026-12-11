@@ -1010,6 +1010,51 @@ void merge_known(Value& into, const Value& from) {
       }
 }
 
+// A number as an integer: IOKit's serializer sends a float's or a double's bits as they are,
+// marked by a size of 31 or 63 bits; those are read as their value, truncated toward zero.
+int64_t backlight_integer(const Value& v) {
+  if (v.bits == 63 || v.bits == 31) {
+    double d;
+    if (v.bits == 63) {
+      memcpy(&d, &v.num, 8);
+    } else {
+      float f;
+      memcpy(&f, &v.num, 4);
+      d = f;
+    }
+    return d != d ? 0 : d > 9.2e18 ? INT64_MAX : d < -9.2e18 ? INT64_MIN : static_cast<int64_t>(d);
+  }
+  if (v.bits <= 32) return static_cast<int32_t>(static_cast<uint32_t>(v.num));
+  return static_cast<int64_t>(v.num);
+}
+
+// One parameter set at the top level ({"brightness" = N}, as IODisplay takes it): its "value"
+// in IODisplayParameters, kept within its "min" and "max". false if there is no such parameter.
+bool set_display_parameter(Value& all, const std::string& key, const Value& number) {
+  for (auto& kv : all.dict) {
+    if (kv.first != "IODisplayParameters" || kv.second.t != Value::kDict) continue;
+    for (auto& param : kv.second.dict) {
+      if (param.first != key || param.second.t != Value::kDict) continue;
+      Value* value = nullptr;
+      int64_t lo = INT64_MIN, hi = INT64_MAX;
+      for (auto& f : param.second.dict) {
+        if (f.second.t != Value::kNumber) continue;
+        if (f.first == "value") value = &f.second;
+        else if (f.first == "min") lo = backlight_integer(f.second);
+        else if (f.first == "max") hi = backlight_integer(f.second);
+      }
+      if (!value) return false;
+      int64_t n = backlight_integer(number);
+      n = n < lo ? lo : n > hi ? hi : n;
+      value->num = static_cast<uint64_t>(n) & (value->bits <= 32 ? 0xffffffffull : ~0ull);
+      if (value->bits == 63 || value->bits == 31) value->bits = 32;
+      ILOG(kLoad, "backlight: %s = %lld", key.c_str(), static_cast<long long>(n));
+      return true;
+    }
+  }
+  return false;
+}
+
 // What clients have set, over the registry's own properties.
 void read_backlight(Value& props) {
   BacklightShared* b = backlight_shared();
@@ -1040,17 +1085,26 @@ void set_backlight(const std::string& bytes) {
   if (log_on(Log::kLoad)) ILOG(kLoad, "backlight: a client sets %s", describe(in).c_str());
   BacklightShared* b = backlight_shared();
   if (!b) return;
-  // Only the brightness: IODisplayParameters, the one key this service answers for.
-  const Value* params = nullptr;
-  for (const auto& kv : in.dict)
-    if (kv.first == "IODisplayParameters" && kv.second.t == Value::kDict) params = &kv.second;
-  if (!params) return;
   Value all = g_nodes[g_backlight].props;  // what the registry has, with what was set before
   read_backlight(all);
-  Value only;
-  only.t = Value::kDict;
-  only.dict.push_back({"IODisplayParameters", *params});
-  merge_known(all, only);
+  // Only the brightness: IODisplayParameters, the one key this service answers for. A client
+  // sets it in either of IODisplay's forms: the whole dictionary, or (IODisplaySetIntegerParameter
+  // and IODisplaySetFloatParameter, which CoreBrightness uses) one parameter's new value at the
+  // top level, {"brightness" = N}. Before, only the first was kept, so a slider that set the
+  // second snapped back to the value the registry had.
+  bool changed = false;
+  for (const auto& kv : in.dict) {
+    if (kv.first == "IODisplayParameters" && kv.second.t == Value::kDict) {
+      Value only;
+      only.t = Value::kDict;
+      only.dict.push_back({"IODisplayParameters", kv.second});
+      merge_known(all, only);
+      changed = true;
+    } else if (kv.second.t == Value::kNumber) {
+      changed |= set_display_parameter(all, kv.first, kv.second);
+    }
+  }
+  if (!changed) return;
   Value keep;
   keep.t = Value::kDict;
   for (const auto& kv : all.dict)
