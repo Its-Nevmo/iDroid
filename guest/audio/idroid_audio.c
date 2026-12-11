@@ -15,7 +15,7 @@
 // audio and plays them on the device with the UID "Actuator": one channel, the waveform the
 // motor is to follow. That goes to /dev/idroid-haptic, which ikernel connects to the app.
 //
-// A third device, "Microphone", is the phone's microphone as iOS's built-in input (48 kHz
+// A third device, "DigitalMic", is the phone's microphone as iOS's built-in input (48 kHz
 // stereo, 16-bit). What it hears is read from /dev/idroid-mic, which the host fills while this
 // driver has said (a one-byte record, 1 or 0) that the server takes input.
 #include <CoreAudio/AudioServerPlugIn.h>
@@ -40,12 +40,15 @@
 #include <unistd.h>
 
 enum { kObjPlugIn = kAudioObjectPlugInObject, kObjDevice = 2, kObjStream = 3, kObjActuator, kObjActuatorStream,
-       kObjMic, kObjMicStream };
+       kObjMic, kObjMicStream, kObjMicSource };
 enum { kSpeaker, kActuator, kMic, kDeviceCount };  // the devices, as the arrays below have them
 
 #define kDeviceUID CFSTR("Speaker")
 #define kActuatorUID CFSTR("Actuator")
-#define kMicUID CFSTR("Microphone")
+// The UID the firmware's input routing knows for the built-in microphone (as upstream's open
+// PR tiann/iDroid#609's base, b24a4f1, has it), with a data source, "Bottom": a device under
+// another UID, or one without a source, is never the input that AVAudioSession routes to.
+#define kMicUID CFSTR("DigitalMic")
 #define kSampleRate 48000.0
 #define kChannels 2
 #define kBytesPerFrame (kChannels * 2)
@@ -262,7 +265,8 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
   const bool input_side = a->mScope == kAudioObjectPropertyScopeGlobal || a->mScope == kAudioObjectPropertyScopeInput;
   static const AudioObjectID kDevices[kDeviceCount] = {kObjDevice, kObjActuator, kObjMic};
   const int index = object == kObjActuator || object == kObjActuatorStream ? kActuator
-                    : object == kObjMic || object == kObjMicStream       ? kMic
+                    : object == kObjMic || object == kObjMicStream ||
+                      object == kObjMicSource                            ? kMic
                                                                          : kSpeaker;
   const bool this_side = index == kMic ? input_side : output_side;
   const CFStringRef uid = index == kActuator ? kActuatorUID : index == kMic ? kMicUID : kDeviceUID;
@@ -293,6 +297,20 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
         case kAudioPlugInPropertyResourceBundle: PUT(CFStringRef, CFSTR(""));
       }
       break;
+    case kObjMicSource:
+      switch (a->mSelector) {
+        case kAudioObjectPropertyBaseClass: PUT(AudioClassID, kAudioSelectorControlClassID);
+        case kAudioObjectPropertyClass: PUT(AudioClassID, kAudioDataSourceControlClassID);
+        case kAudioObjectPropertyOwner: PUT(AudioObjectID, kObjMic);
+        case kAudioObjectPropertyOwnedObjects: return put_array(stream, 0, sizeof(AudioObjectID), inSize, outSize, out);
+        case kAudioControlPropertyScope: PUT(UInt32, kAudioObjectPropertyScopeInput);
+        case kAudioControlPropertyElement: PUT(UInt32, 0);
+        case kAudioSelectorControlPropertyCurrentItem:
+        case kAudioSelectorControlPropertyAvailableItems: PUT(UInt32, 1);
+        case kAudioSelectorControlPropertyItemName: PUT(CFStringRef, CFSTR("Bottom"));
+        case kAudioSelectorControlPropertyItemKind: PUT(UInt32, 0);
+      }
+      break;
     case kObjDevice:
     case kObjActuator:
     case kObjMic:
@@ -320,8 +338,16 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
         case kAudioDevicePropertyLatency:
         case kAudioDevicePropertySafetyOffset: PUT(UInt32, 0);
         case kAudioObjectPropertyOwnedObjects:
+          if (index == kMic) {
+            static const AudioObjectID children[] = {kObjMicStream, kObjMicSource};
+            return put_array(children, input_side ? 2 : 0, sizeof(AudioObjectID), inSize, outSize, out);
+          }
+          // fall through
         case kAudioDevicePropertyStreams: return put_array(stream, this_side, sizeof(AudioObjectID), inSize, outSize, out);
-        case kAudioObjectPropertyControlList: return put_array(stream, 0, sizeof(AudioObjectID), inSize, outSize, out);
+        case kAudioObjectPropertyControlList: {
+          static const AudioObjectID source = kObjMicSource;
+          return put_array(&source, index == kMic, sizeof(AudioObjectID), inSize, outSize, out);
+        }
         case kAudioDevicePropertyNominalSampleRate: PUT(Float64, kSampleRate);
         case kAudioDevicePropertyAvailableNominalSampleRates: {
           static const AudioValueRange kRates[1] = {{kSampleRate, kSampleRate}};
