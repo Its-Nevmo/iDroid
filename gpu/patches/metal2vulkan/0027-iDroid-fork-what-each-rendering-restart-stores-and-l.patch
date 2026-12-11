@@ -1,0 +1,191 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 22:44:06 +0000
+Subject: [PATCH] iDroid fork: what each rendering restart stores and loads
+
+Upstream #85's ordering of framebuffer-fetch draws on a GPU without raster
+order cannot be dropped on the Adreno 750 (both trials of 0026 broke
+widget corners and colours), so the restarts stay; what each one costs
+decides what to cut next. Counted: restarts made before a split fetch
+draw (fetch_restarts), and the bytes every interrupt stores and loads
+again over the render area (idroid_restart_bytes), with those of
+Memoryless attachments apart (idroid_restart_memoryless_bytes): Metal
+keeps those on chip, this runtime stores them at each restart. The first
+16 kinds of restarted pass are logged once: area, formats, texel bytes,
+memoryless marks.
+
+Upstream-Status: Inappropriate [iDroid diagnostics]
+Signed-off-by: Claude <noreply@anthropic.com>
+---
+ crates/metal2vulkan-runtime/src/counters.rs   | 27 ++++++++++++
+ .../src/render_encoder.rs                     | 42 +++++++++++++++++++
+ crates/metal2vulkan-runtime/src/texture.rs    |  9 ++++
+ 3 files changed, 78 insertions(+)
+
+diff --git a/crates/metal2vulkan-runtime/src/counters.rs b/crates/metal2vulkan-runtime/src/counters.rs
+index fc1d1f721062da7bc6c944c565155a7555d31792..6b07d7c9c67f38d8efc72a14ac28797211433d8d 100644
+--- a/crates/metal2vulkan-runtime/src/counters.rs
++++ b/crates/metal2vulkan-runtime/src/counters.rs
+@@ -382,6 +382,8 @@ pub(crate) enum Metric {
+     RenderingInterrupts,
+     /// [`Metrics::fetch_restarts_skipped`].
+     FetchRestartsSkipped,
++    /// [`Metrics::fetch_restarts`].
++    FetchRestarts,
+     /// [`Metrics::mesh_threadgroups_past_device`].
+     MeshThreadgroupsPastDevice,
+     /// [`Metrics::mesh_draws_launched`].
+@@ -486,6 +488,7 @@ const METRIC_ORDER: [Metric; METRICS] = [
+     Metric::SampleInterpolatingStates,
+     Metric::RenderingInterrupts,
+     Metric::FetchRestartsSkipped,
++    Metric::FetchRestarts,
+     Metric::MeshThreadgroupsPastDevice,
+     Metric::MeshDrawsLaunched,
+     Metric::MeshObjectGridsWhole,
+@@ -1044,6 +1047,9 @@ struct Atomics {
+     sample_interpolating_states: AtomicU64,
+     rendering_interrupts: AtomicU64,
+     fetch_restarts_skipped: AtomicU64,
++    fetch_restarts: AtomicU64,
++    idroid_restart_bytes: AtomicU64,
++    idroid_restart_memoryless_bytes: AtomicU64,
+     mesh_threadgroups_past_device: AtomicU64,
+     mesh_draws_launched: AtomicU64,
+     mesh_object_grids_whole: AtomicU64,
+@@ -1287,6 +1293,7 @@ impl Counters {
+             Metric::SampleInterpolatingStates => &a.sample_interpolating_states,
+             Metric::RenderingInterrupts => &a.rendering_interrupts,
+             Metric::FetchRestartsSkipped => &a.fetch_restarts_skipped,
++            Metric::FetchRestarts => &a.fetch_restarts,
+             Metric::MeshThreadgroupsPastDevice => &a.mesh_threadgroups_past_device,
+             Metric::MeshDrawsLaunched => &a.mesh_draws_launched,
+             Metric::MeshObjectGridsWhole => &a.mesh_object_grids_whole,
+@@ -1862,6 +1869,14 @@ impl Counters {
+     /// (`into`) as a pass begins or out of it as the pass ends ([`Metrics::plane_copies_in`],
+     /// [`Metrics::plane_copies_out`] and their bytes), which counts in [`Metrics::bytes_copied`]
+     /// too.
++    /// iDroid: an interrupt stored and loaded again `bytes`, `memoryless` of them of
++    /// `Memoryless` attachments ([`Metrics::idroid_restart_bytes`]).
++    pub(crate) fn idroid_restarted(&self, bytes: u64, memoryless: u64) {
++        let a = &self.atomics;
++        a.idroid_restart_bytes.fetch_add(bytes, Relaxed);
++        a.idroid_restart_memoryless_bytes.fetch_add(memoryless, Relaxed);
++    }
++
+     pub(crate) fn plane_copied(&self, into: bool, bytes: u64) {
+         let a = &self.atomics;
+         let (copies, sum) = match into {
+@@ -2544,6 +2559,9 @@ impl Counters {
+             sample_interpolating_states: a.sample_interpolating_states.load(Relaxed),
+             rendering_interrupts: a.rendering_interrupts.load(Relaxed),
+             fetch_restarts_skipped: a.fetch_restarts_skipped.load(Relaxed),
++            fetch_restarts: a.fetch_restarts.load(Relaxed),
++            idroid_restart_bytes: a.idroid_restart_bytes.load(Relaxed),
++            idroid_restart_memoryless_bytes: a.idroid_restart_memoryless_bytes.load(Relaxed),
+             mesh_threadgroups_past_device: a.mesh_threadgroups_past_device.load(Relaxed),
+             mesh_draws_launched: a.mesh_draws_launched.load(Relaxed),
+             mesh_object_grids_whole: a.mesh_object_grids_whole.load(Relaxed),
+@@ -4048,6 +4066,15 @@ pub struct Metrics {
+     /// encoder did not make, its rendering instance having drawn nothing yet or its last draw being
+     /// such a split draw (`crate::render_encoder`). No Metal counterpart.
+     pub fetch_restarts_skipped: u64,
++    /// iDroid: restarts made before a framebuffer-fetch draw split one triangle at a time
++    /// (upstream #85), of [`rendering_interrupts`](Self::rendering_interrupts).
++    pub fetch_restarts: u64,
++    /// iDroid: what the renderings an interrupt ended stored and its new one loaded again: each
++    /// attachment's texel bytes over the render area, twice. No Metal counterpart.
++    pub idroid_restart_bytes: u64,
++    /// iDroid: of [`idroid_restart_bytes`](Self::idroid_restart_bytes), the attachments of
++    /// `Memoryless` storage.
++    pub idroid_restart_memoryless_bytes: u64,
+     /// Mesh draws refused because an object or mesh threadgroup was within Metal's maximum for its
+     /// stage and past the state's on this device, which the stage's Vulkan limits hold
+     /// ([`Limit::MeshThreadgroupThreads`](crate::Limit::MeshThreadgroupThreads)): draws the guest
+diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
+index 5f8705e7ad59a7916cab72db51996064d84fe00b..aa45b07169d72b182ae21c7c65f103ef622752a2 100644
+--- a/crates/metal2vulkan-runtime/src/render_encoder.rs
++++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
+@@ -2686,6 +2686,9 @@ impl RenderCommandEncoder {
+             }
+             return Ok(());
+         }
++        if let Some(building) = self.building.as_mut() {
++            building.count(Metric::FetchRestarts);
++        }
+         self.ordered()
+     }
+ 
+@@ -5308,6 +5311,21 @@ impl RenderCommandEncoder {
+         // into while the encoder holds it.
+         unsafe { self.pass.end(&core.device, self.command) };
+         building.count(Metric::RenderingInterrupts);
++        // iDroid: what the restart stores and loads again, over the render area.
++        {
++            let [w, h] = self.pass.reach;
++            let area = u64::from(w) * u64::from(h) * u64::from(self.pass.layers.max(1));
++            let (mut all, mut memoryless) = (0, 0);
++            for t in self.pass.targets() {
++                let bytes = 2 * area * t.texture.texel_bytes();
++                all += bytes;
++                if t.texture.idroid_memoryless() {
++                    memoryless += bytes;
++                }
++            }
++            core.counters.idroid_restarted(all, memoryless);
++            idroid_note_restart(&self.pass);
++        }
+         let recorded = record(building, core);
+         // SAFETY: the command buffer records outside any rendering and keeps each attachment's
+         // texture until it retires; each attachment stays in the layout the pass renders it in,
+@@ -5443,6 +5461,30 @@ impl RenderCommandEncoder {
+     }
+ }
+ 
++/// iDroid: one line on the host's standard error (gpu-host.log) for each of the first 16 kinds of
++/// pass an interrupt restarted: its render area and each attachment's Vulkan format and texel
++/// bytes, `m` for one of `Memoryless` storage. What a restart stores and loads, and how much of
++/// it is scratch that Metal keeps on chip.
++fn idroid_note_restart(pass: &Pass) {
++    static SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
++    let mut kind = format!("{}x{}", pass.reach[0], pass.reach[1]);
++    for t in pass.targets() {
++        let m = if t.texture.idroid_memoryless() { "m" } else { "" };
++        kind += &format!(
++            " {}:{}B{}",
++            t.attachment.format.as_raw(),
++            t.texture.texel_bytes(),
++            m
++        );
++    }
++    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
++    if seen.len() >= 16 || seen.contains(&kind) {
++        return;
++    }
++    eprintln!("idroid: a restarted pass: {kind}");
++    seen.push(kind);
++}
++
+ /// iDroid: a trial (`IDROID_FETCH_RESTART=never`, the app's gpu-trials word "fetch-no-restart"):
+ /// no restart before any split framebuffer-fetch draw, the in-pass barrier alone ordering its
+ /// reads after every earlier draw of the rendering. Android only. Read once.
+diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
+index 0aafd357736cd34855eaae638bd9ffc03252315c..1a6b976c4c7af3bb7a0ccc5a328be934352ee01f 100644
+--- a/crates/metal2vulkan-runtime/src/texture.rs
++++ b/crates/metal2vulkan-runtime/src/texture.rs
+@@ -7136,6 +7136,15 @@ pub(crate) trait TextureObject {
+         self.object().unit.map_or(0, |unit| u64::from(unit.bytes))
+     }
+ 
++    /// iDroid: whether it is of `Memoryless` storage (its root's, for a view).
++    fn idroid_memoryless(&self) -> bool {
++        let root = match &self.object().view {
++            Some(view) => &view.parent.descriptor,
++            None => &self.object().descriptor,
++        };
++        root.storage_mode == StorageMode::Memoryless
++    }
++
+     /// Every level and layer of its image, every aspect.
+     fn whole(&self) -> vk::ImageSubresourceRange {
+         let root = match &self.object().view {
