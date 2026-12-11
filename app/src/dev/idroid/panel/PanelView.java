@@ -669,6 +669,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             }
             return true;
         }
+        if (action == MotionEvent.ACTION_DOWN) GpuWarm.touch(getContext());  // what it starts comes once it lifts or moves
         switch (action) {
             case MotionEvent.ACTION_DOWN:
                 if (unbufferedTouch) requestUnbufferedDispatch(e);
