@@ -245,24 +245,25 @@ var launchdDisabledLabels = []string{
 
 // Daemons an earlier prune disabled that apps turned out to need: disableDaemons takes them
 // out of disabled.plist again on roots that have them there.
-//   com.apple.videocodecd: VideoToolbox's decompression sessions. Without it mediaplaybackd
-//   crashes at its first video (FigXPCRemoteClientCreateSecondaryConnection on the missing
-//   com.apple.coremedia.videocodecd.decompressionsession.xpc) and launchd restarts it every
-//   10 s, so an app playing a video through AVPlayer waits on it: Sneaky Sasquatch's two intro
-//   videos kept the screen black for about 25 s.
-//   com.apple.nanoregistryd, com.apple.nanoregistrylaunchd: NanoRegistry. On the first boot of
-//   a Data volume profiled sets TCC overrides while SpringBoard waits for its migration, and
-//   tccd asks NanoRegistry for the paired devices: with the daemon gone tccd never answers,
-//   and the boot stays on the Apple logo (issue #43).
-//   com.apple.dasd: the Duet activity scheduler. PosterBoard makes its poster store (and with it
-//   the Home Screen's wallpaper) in a task dasd runs: without it a new Data volume has no
-//   wallpaper, ever.
-//   com.apple.assistantd: Siri's daemon. Without it the Spotlight app is told again and again
-//   that dictation's availability changed, and asks again each time: a processor kept busy
-//   for as long as iOS runs.
-//   com.apple.chronod: WidgetKit's timelines. Without it no widget has an entry to draw, and
-//   the Home Screen's and Today View's widgets stay blank (the GPU is not the cause: SwiftUI's
-//   RenderBox draws them on the CPU, RB_DISABLE_GPU=1). Started on demand only (no RunAtLoad).
+//
+//	com.apple.videocodecd: VideoToolbox's decompression sessions. Without it mediaplaybackd
+//	crashes at its first video (FigXPCRemoteClientCreateSecondaryConnection on the missing
+//	com.apple.coremedia.videocodecd.decompressionsession.xpc) and launchd restarts it every
+//	10 s, so an app playing a video through AVPlayer waits on it: Sneaky Sasquatch's two intro
+//	videos kept the screen black for about 25 s.
+//	com.apple.nanoregistryd, com.apple.nanoregistrylaunchd: NanoRegistry. On the first boot of
+//	a Data volume profiled sets TCC overrides while SpringBoard waits for its migration, and
+//	tccd asks NanoRegistry for the paired devices: with the daemon gone tccd never answers,
+//	and the boot stays on the Apple logo (issue #43).
+//	com.apple.dasd: the Duet activity scheduler. PosterBoard makes its poster store (and with it
+//	the Home Screen's wallpaper) in a task dasd runs: without it a new Data volume has no
+//	wallpaper, ever.
+//	com.apple.assistantd: Siri's daemon. Without it the Spotlight app is told again and again
+//	that dictation's availability changed, and asks again each time: a processor kept busy
+//	for as long as iOS runs.
+//	com.apple.chronod: WidgetKit's timelines. Without it no widget has an entry to draw, and
+//	the Home Screen's and Today View's widgets stay blank (the GPU is not the cause: SwiftUI's
+//	RenderBox draws them on the CPU, RB_DISABLE_GPU=1). Started on demand only (no RunAtLoad).
 var launchdReenabledLabels = []string{
 	"com.apple.videocodecd",
 	"com.apple.nanoregistryd",
@@ -284,46 +285,46 @@ var launchdDisabledAppExtensions = []string{}
 // RunAtLoad/KeepAlive/LaunchEvents preserved). Includes hardware-adjacent daemons whose
 // clients spin-loop or stall backboardd if disabled or deferred.
 var launchdCoreKeepLabels = map[string]bool{
-	"com.apple.SpringBoard":                      true,
-	"com.apple.backboardd":                       true,
-	"com.apple.runningboardd":                    true,
-	"com.apple.logd":                             true,
-	"com.apple.UserEventAgent-System":            true,
-	"com.apple.containermanagerd":                true,
-	"com.apple.configd":                          true,
-	"com.apple.distnoted.xpc.daemon":             true,
-	"com.apple.fseventsd":                        true,
-	"com.apple.mobile.keybagd":                   true,
-	"com.apple.mobile.usermanagerd":              true,
-	"com.apple.MobileFileIntegrity":              true,
-	"com.apple.powerd":                           true,
-	"com.apple.powerexceptionsd":                 true,
-	"com.apple.timed":                            true,
-	"com.apple.syslogd":                          true,
-	"com.apple.securityd":                        true,
-	"com.apple.tccd":                             true,
-	"com.apple.trustd":                           true,
-	"com.apple.notifyd":                          true,
-	"com.apple.cfprefsd.xpc.daemon.system":       true,
-	"com.apple.lsd":                              true,
-	"com.apple.mDNSResponder.reloaded":           true,
-	"com.apple.audiomxd":                         true,
-	"com.apple.iconservices.iconservicesagent":   true,
-	"com.apple.pluginkit.pkd":                    true,
-	"com.apple.fonts.fontservicesd":              true,
-	"com.apple.filesystems.apfs_iosd":            true,
-	"com.apple.ClarityBoard":                     true,
-	"com.apple.checkerboard":                     true,
-	"com.apple.devicerecoveryassistant":          true,
-	"com.apple.dhcp6d":                           true,
-	"com.apple.sntpd":                            true,
-	"com.apple.bluetoothd":                       true,
-	"com.apple.wifid":                            true,
-	"com.apple.WirelessRadioManager":             true,
-	"com.apple.PerfPowerServices":                true,
-	"com.apple.seld":                             true,
-	"com.apple.aonsensed":                        true,
-	"dev.idroid.installd":                        true,
+	"com.apple.SpringBoard":                    true,
+	"com.apple.backboardd":                     true,
+	"com.apple.runningboardd":                  true,
+	"com.apple.logd":                           true,
+	"com.apple.UserEventAgent-System":          true,
+	"com.apple.containermanagerd":              true,
+	"com.apple.configd":                        true,
+	"com.apple.distnoted.xpc.daemon":           true,
+	"com.apple.fseventsd":                      true,
+	"com.apple.mobile.keybagd":                 true,
+	"com.apple.mobile.usermanagerd":            true,
+	"com.apple.MobileFileIntegrity":            true,
+	"com.apple.powerd":                         true,
+	"com.apple.powerexceptionsd":               true,
+	"com.apple.timed":                          true,
+	"com.apple.syslogd":                        true,
+	"com.apple.securityd":                      true,
+	"com.apple.tccd":                           true,
+	"com.apple.trustd":                         true,
+	"com.apple.notifyd":                        true,
+	"com.apple.cfprefsd.xpc.daemon.system":     true,
+	"com.apple.lsd":                            true,
+	"com.apple.mDNSResponder.reloaded":         true,
+	"com.apple.audiomxd":                       true,
+	"com.apple.iconservices.iconservicesagent": true,
+	"com.apple.pluginkit.pkd":                  true,
+	"com.apple.fonts.fontservicesd":            true,
+	"com.apple.filesystems.apfs_iosd":          true,
+	"com.apple.ClarityBoard":                   true,
+	"com.apple.checkerboard":                   true,
+	"com.apple.devicerecoveryassistant":        true,
+	"com.apple.dhcp6d":                         true,
+	"com.apple.sntpd":                          true,
+	"com.apple.bluetoothd":                     true,
+	"com.apple.wifid":                          true,
+	"com.apple.WirelessRadioManager":           true,
+	"com.apple.PerfPowerServices":              true,
+	"com.apple.seld":                           true,
+	"com.apple.aonsensed":                      true,
+	"dev.idroid.installd":                      true,
 }
 
 // pruneLaunchdCache rewrites /System/Library/xpc/launchd.plist (the firmware's sole job
@@ -371,6 +372,11 @@ func pruneLaunchdCache(root string) error {
 	}
 
 	pruneLaunchdDoc(doc)
+	// iDroid's own jobs go into the same write: a cache made again from .orig never stands
+	// without them, whatever happens after this.
+	if lds, ok := doc["LaunchDaemons"].(map[string]any); ok {
+		ownJobs(root, lds)
+	}
 
 	out, err := plist.Marshal(doc, plist.BinaryFormat)
 	if err != nil {
@@ -436,8 +442,8 @@ func installerJob() map[string]any {
 }
 
 // ensureOwnJobs puts iDroid's daemons into /System/Library/xpc/launchd.plist where they are
-// missing or differ (`fwprep data`, and `fwprep job`, which the app runs before a boot when
-// the cache lacks them: pruneLaunchdCache makes the cache again from the firmware's).
+// missing or differ (`fwprep data`, and `fwprep job`, which the app runs before each boot).
+// pruneLaunchdCache puts them in too when it makes the cache again from the firmware's.
 func ensureOwnJobs(root string) error {
 	cachePath := filepath.Join(root, "System/Library/xpc/launchd.plist")
 	raw, err := os.ReadFile(cachePath)
@@ -455,31 +461,9 @@ func ensureOwnJobs(root string) error {
 	if !ok {
 		return fmt.Errorf("launchd.plist has no LaunchDaemons")
 	}
-	want := installerJob()
-	changed := !reflect.DeepEqual(lds[installerJobKey], want)
-	mdns, _ := lds[mdnsJobKey].(map[string]any)
-	services, _ := mdns["MachServices"].(map[string]any)
-	const service = "com.apple.dnssd.service"
-	_, err = os.Stat(filepath.Join(root, "usr/libexec/idroid-dns"))
-	if err == nil && services != nil {
-		job := map[string]any{
-			"Label":            "dev.idroid.dns",
-			"ProgramArguments": []any{"/usr/libexec/idroid-dns"},
-			"UserName":         "mobile",
-			"MachServices":     map[string]any{service: true},
-		}
-		changed = changed || services[service] != nil || !reflect.DeepEqual(lds[dnsJobKey], job)
-		delete(services, service)
-		lds[dnsJobKey] = job
-	} else if os.IsNotExist(err) && lds[dnsJobKey] != nil && services != nil {
-		delete(lds, dnsJobKey)
-		services[service] = true
-		changed = true
-	}
-	if !changed {
+	if !ownJobs(root, lds) {
 		return nil
 	}
-	lds[installerJobKey] = want
 	out, err := plist.Marshal(doc, plist.BinaryFormat)
 	if err != nil {
 		return fmt.Errorf("marshal launchd.plist: %w", err)
@@ -495,6 +479,35 @@ func ensureOwnJobs(root string) error {
 	return nil
 }
 
+// ownJobs puts iDroid's jobs into a cache's LaunchDaemons: the installer always, the DNS
+// stand-in where its binary is (and mDNSResponder then gives up its service). Says whether
+// anything changed.
+func ownJobs(root string, lds map[string]any) bool {
+	want := installerJob()
+	changed := !reflect.DeepEqual(lds[installerJobKey], want)
+	lds[installerJobKey] = want
+	mdns, _ := lds[mdnsJobKey].(map[string]any)
+	services, _ := mdns["MachServices"].(map[string]any)
+	const service = "com.apple.dnssd.service"
+	_, err := os.Stat(filepath.Join(root, "usr/libexec/idroid-dns"))
+	if err == nil && services != nil {
+		job := map[string]any{
+			"Label":            "dev.idroid.dns",
+			"ProgramArguments": []any{"/usr/libexec/idroid-dns"},
+			"UserName":         "mobile",
+			"MachServices":     map[string]any{service: true},
+		}
+		changed = changed || services[service] != nil || !reflect.DeepEqual(lds[dnsJobKey], job)
+		delete(services, service)
+		lds[dnsJobKey] = job
+	} else if os.IsNotExist(err) && lds[dnsJobKey] != nil && services != nil {
+		delete(lds, dnsJobKey)
+		services[service] = true
+		changed = true
+	}
+	return changed
+}
+
 func jobCmd(args []string) error {
 	fl := flag.NewFlagSet("job", flag.ExitOnError)
 	root := fl.String("root", "", "the root")
@@ -502,13 +515,14 @@ func jobCmd(args []string) error {
 	if *root == "" || fl.NArg() != 0 {
 		usage()
 	}
-	// As `fwprep data` ends: a root prepared by an older fwprep gets this one's daemon lists
-	// (pruneLaunchdCache does nothing where its stamp is this version) without a firmware
-	// install.
-	if err := pruneLaunchdCache(*root); err != nil {
+	// A root prepared by an older fwprep gets this one's daemon lists without a firmware
+	// install. The disabled overrides first, then the cache, which is made again from .orig
+	// with iDroid's jobs in it and stamped only once written (pruneLaunchdCache does nothing
+	// where the stamp is this version): a step that fails leaves the next run to finish it.
+	if err := disableDaemons(filepath.Join(*root, "private/var/db/com.apple.xpc.launchd")); err != nil {
 		return err
 	}
-	if err := disableDaemons(filepath.Join(*root, "private/var/db/com.apple.xpc.launchd")); err != nil {
+	if err := pruneLaunchdCache(*root); err != nil {
 		return err
 	}
 	return ensureOwnJobs(*root)

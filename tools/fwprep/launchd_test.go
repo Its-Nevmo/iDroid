@@ -110,9 +110,39 @@ func TestDNSJob(t *testing.T) {
 	}
 }
 
-// `fwprep job` on a root an older fwprep pruned: chronod and the posters come back, without
-// a firmware install.
+// `fwprep job` on a root an older fwprep pruned, stamped or not: chronod and the posters come
+// back, without a firmware install.
 func TestJobRepruneOldRoot(t *testing.T) {
+	for _, stamp := range []string{"p1-2-v3\n", ""} {
+		repruneOldRoot(t, stamp)
+	}
+}
+
+// pruneLaunchdCache alone, as a failure after it would leave the cache: iDroid's jobs are in it.
+func TestPruneKeepsOwnJobs(t *testing.T) {
+	root := t.TempDir()
+	xpc := filepath.Join(root, "System/Library/xpc")
+	if err := os.MkdirAll(xpc, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cache := filepath.Join(xpc, "launchd.plist")
+	if err := writePlist(cache, map[string]any{"LaunchDaemons": map[string]any{}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := pruneLaunchdCache(root); err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	raw, _ := os.ReadFile(cache)
+	if _, err := plist.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc["LaunchDaemons"].(map[string]any)[installerJobKey] == nil {
+		t.Error("installer job missing after prune")
+	}
+}
+
+func repruneOldRoot(t *testing.T, stamp string) {
 	root := t.TempDir()
 	xpc := filepath.Join(root, "System/Library/xpc")
 	db := filepath.Join(root, "private/var/db/com.apple.xpc.launchd")
@@ -136,8 +166,10 @@ func TestJobRepruneOldRoot(t *testing.T) {
 	if err := writePlist(cache, map[string]any{"LaunchDaemons": map[string]any{}, "AppExtensions": map[string]any{}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(xpc, ".launchd.pruned"), []byte("p1-2-v3\n"), 0o644); err != nil {
-		t.Fatal(err)
+	if stamp != "" {
+		if err := os.WriteFile(filepath.Join(xpc, ".launchd.pruned"), []byte(stamp), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := writePlist(filepath.Join(db, "disabled.plist"), map[string]any{"com.apple.chronod": true}); err != nil {
 		t.Fatal(err)

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"flag"
 	"fmt"
 	"os"
@@ -287,13 +288,20 @@ func disableDaemons(dir string) error {
 	if err != nil {
 		return err
 	}
+	migrated := filepath.Join(dir, "disabled.migrated")
+	// `fwprep job` runs before every boot: a current root is left as it is.
+	if old, err := os.ReadFile(path); err == nil && bytes.Equal(old, b) {
+		if _, err := os.Stat(migrated); err == nil {
+			return nil
+		}
+	}
 	if err := os.WriteFile(path, b, 0o644); err != nil {
 		return err
 	}
 	if err := os.Chmod(path, 0o644); err != nil {
 		return err
 	}
-	return touch(filepath.Join(dir, "disabled.migrated"))
+	return touch(migrated)
 }
 
 // touch makes an empty file where there is none, and gives it the time now.
