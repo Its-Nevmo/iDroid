@@ -103,7 +103,12 @@ static void publish(const char* action, NSObject* bulletin) {
   field(string_of(bulletin, @selector(message)), message, sizeof message);
   if (!*id_) return;
   char* line = NULL;
-  if (asprintf(&line, "1\t%lld\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", ++g_seq, action, id_, section, app, title, subtitle,
+  // SEQ is the time of the post in ms (or one more than the last). It was the daemon's start
+  // time plus one a post, and the app, with none handled yet, drops what is older than ten
+  // minutes: a daemon up longer than that had every post dropped as old.
+  long long now = (long long)time(NULL) * 1000;
+  g_seq = now > g_seq ? now : g_seq + 1;
+  if (asprintf(&line, "1\t%lld\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", g_seq, action, id_, section, app, title, subtitle,
                message) < 0)
     return;
   if (g_count == kKeep) {
@@ -125,8 +130,12 @@ static void publish(const char* action, NSObject* bulletin) {
 
 @implementation IDNotificationObserver
 // The forms BBObserverDelegate has had: each says the bulletin, the newer ones more.
-- (void)observer:(id)observer addBulletin:(id)bulletin forFeed:(unsigned long long)feed playLightsAndSirens:(BOOL)play withReply:(id)reply {
+// The gateway form waits for the reply: whether this observer played the alert's lights and
+// sounds. Before, it never came, and BulletinBoard held every later bulletin for it (one post a
+// run in the log, the timer's alert never). NO: SpringBoard plays them as it would.
+- (void)observer:(id)observer addBulletin:(id)bulletin forFeed:(unsigned long long)feed playLightsAndSirens:(BOOL)play withReply:(void (^)(BOOL))reply {
   publish("post", bulletin);
+  if (reply) reply(NO);
 }
 - (void)observer:(id)observer addBulletin:(id)bulletin forFeed:(unsigned long long)feed playLightsAndSirens:(BOOL)play {
   publish("post", bulletin);
@@ -157,10 +166,12 @@ static void observe(void) {
   }
   g_delegate = [[IDNotificationObserver alloc] init];
   const unsigned long long kAllFeeds = 0xffff;
-  if ([cls instancesRespondToSelector:@selector(initWithQueue:forGateway:priority:)]) {
-    g_observer = [[cls alloc] initWithQueue:g_queue forGateway:@"dev.idroid.hostd" priority:0];
-  } else if ([cls instancesRespondToSelector:@selector(initWithQueue:)]) {
+  // A plain observer first: a gateway (CarPlay's, a watch's) is one BulletinBoard asks, in
+  // turn, whether it alerts, and waits for.
+  if ([cls instancesRespondToSelector:@selector(initWithQueue:)]) {
     g_observer = [[cls alloc] initWithQueue:g_queue];
+  } else if ([cls instancesRespondToSelector:@selector(initWithQueue:forGateway:priority:)]) {
+    g_observer = [[cls alloc] initWithQueue:g_queue forGateway:@"dev.idroid.hostd" priority:0];
   } else {
     idhost_log(kName, "BBObserver has no initializer this module knows");
     return;
