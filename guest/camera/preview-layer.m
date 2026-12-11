@@ -9,10 +9,6 @@ extern OSStatus BWCMSampleBufferCreateCopyWithNewPixelBuffer(
     CMSampleBufferRef sample, CVPixelBufferRef image, CMVideoFormatDescriptionRef *format,
     CMSampleBufferRef *copy);
 
-@interface NSObject (IDroidCaptureSink)
-- (NSString *)sinkID;
-@end
-
 @interface IDroidPreviewConverter : NSObject {
   VTPixelTransferSessionRef _transfer;
   CVPixelBufferPoolRef _pool;
@@ -90,6 +86,6 @@ static void renderPreview(id sink, SEL selector, CMSampleBufferRef sample, id in
 __attribute__((constructor)) static void installPreviewConversion(void) {
   Class sink = NSClassFromString(@"BWImageQueueSinkNode");
   Method render = class_getInstanceMethod(sink, NSSelectorFromString(@"renderSampleBuffer:forInput:"));
-  if (render && class_getInstanceMethod(sink, @selector(sinkID)))
+  if (render)
     renderSample = (void *)method_setImplementation(render, (IMP)renderPreview);
 }
