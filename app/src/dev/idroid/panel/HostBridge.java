@@ -3,7 +3,6 @@
 package dev.idroid.panel;
 
 import android.content.Context;
-import android.os.FileObserver;
 import android.util.Log;
 
 import java.io.File;
@@ -31,7 +30,8 @@ final class HostBridge {
 
     private final File dir;
     private final Map<String, Handler> handlers = new ConcurrentHashMap<>();
-    private FileObserver observer;
+    private final DirWatch.Listener deliverer = this::deliver;
+    private boolean watching;
 
     HostBridge(Context c) {
         dir = new File(Kernel.home(c), "root/private/var/idroid");
@@ -42,24 +42,18 @@ final class HostBridge {
         handlers.put(name, handler);
     }
 
-    @SuppressWarnings("deprecation")  // FileObserver(File, int) is Android 10's
     synchronized void start() {
-        if (observer != null) return;
-        dir.mkdirs();
-        observer = new FileObserver(dir.getPath(), FileObserver.CLOSE_WRITE | FileObserver.MOVED_TO) {
-            @Override
-            public void onEvent(int event, String name) {
-                if (name != null) deliver(name);
-            }
-        };
-        observer.startWatching();
+        if (watching) return;
+        watching = true;
+        DirWatch.add(dir, deliverer);
         // What iOS said while nobody watched.
         for (String name : handlers.keySet()) deliver(name);
     }
 
     synchronized void stop() {
-        if (observer != null) observer.stopWatching();
-        observer = null;
+        if (!watching) return;
+        watching = false;
+        DirWatch.remove(dir, deliverer);
     }
 
     /** Replaces kIDHostDir/name with `text` whole, for the daemon; nothing if it has that. */
