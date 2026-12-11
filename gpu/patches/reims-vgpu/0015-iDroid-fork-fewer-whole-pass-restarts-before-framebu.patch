@@ -26,7 +26,7 @@ index bedce006e928deabdff22b3f6691574c50318a35..9800c58d176f47757661a1ad39fbf7ac
      write_counts_line();
  }
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
-index 43791541588e4808cc7fb0942771ca7ff4fde4e6..edb329d41d9dc5d1805401f6162a22d111dde441 100644
+index e8527d4255754c04a9851f7b389232973e5dafde..20d3208d459efd57418a413a497eec2250d82f39 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
 @@ -1298,6 +1298,56 @@ pub(super) fn metrics() -> Option<rt::Metrics> {
