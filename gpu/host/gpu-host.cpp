@@ -990,7 +990,7 @@ class Host {
   // wallpaper, a widget), or its process aborts. Said without --verbose, with the client and
   // the function, at most 64 times a run.
   void pipeline_refused(const std::string& client, uint32_t type, const uint8_t* message, uint64_t size,
-                        uint32_t status, int32_t r) {
+                        uint32_t status) {
     static std::atomic<uint32_t> refused{0};
     uint32_t n = ++refused;
     if (n > 64) return;
@@ -1006,10 +1006,9 @@ class Host {
       if (m.name_offset <= size && m.name_len <= size - m.name_offset)
         name.assign(reinterpret_cast<const char*>(message) + m.name_offset, m.name_len);
     }
-    say("pipeline refused: client %s, %s pipeline %s: status %u, call %#x%s", client.c_str(),
+    say("pipeline refused: client %s, %s pipeline %s: status %u%s", client.c_str(),
         type == RGFX_CMD_RENDER_PIPELINE_CREATE ? "render" : type == RGFX_CMD_COMPUTE_PIPELINE_CREATE ? "compute" : "other",
-        name.empty() ? "(unnamed)" : name.c_str(), status, static_cast<uint32_t>(r),
-        n == 64 ? " (no more of these this run)" : "");
+        name.empty() ? "(unnamed)" : name.c_str(), status, n == 64 ? " (no more of these this run)" : "");
   }
 
   static uint32_t status_of(const std::vector<uint8_t>& reply) {
@@ -1527,9 +1526,16 @@ class Host {
           destroy.obj_id = obj_id;
           post(bytes_of(destroy));
         }
-        if (reply_type == RGFX_EVT_PIPELINE_REFLECTION &&
-            (r != kIOReturnSuccess || status_of(reply) != RGFX_STATUS_OK))
-          pipeline_refused(c.name, type, struct_in, size, r == kIOReturnSuccess ? status_of(reply) : 0, r);
+        // Only the device's own refusal: the reflection's status, not a transport error or an
+        // asker that went away.
+        if (reply_type == RGFX_EVT_PIPELINE_REFLECTION && r == kIOReturnSuccess) {
+          RgfxPipelineReflection reflection = {};
+          if (reply.size() >= sizeof reflection) {
+            memcpy(&reflection, reply.data(), sizeof reflection);
+            if (reflection.status != RGFX_PIPELINE_OK)
+              pipeline_refused(c.name, type, struct_in, size, reflection.status);
+          }
+        }
         if (r != kIOReturnSuccess) return r;
         if (type == RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN && size == sizeof(RgfxHeapTextureSizeAndAlign) &&
             reply.size() >= sizeof(RgfxSizeAndAlign)) {
