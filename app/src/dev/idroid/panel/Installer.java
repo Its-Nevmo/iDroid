@@ -120,6 +120,8 @@ final class Installer {
                 try (OutputStream out = new FileOutputStream(f)) {
                     for (int n; (n = zip.read(buf)) > 0; ) out.write(buf, 0, n);
                 }
+                // iOS here reads no keys from an XML Info.plist (tiann/iDroid#208): binary.
+                if ("Info.plist".equals(f.getName())) Plists.xmlToBinary(f);
             }
             return !any ? -1 : payload ? 0 : 1;
         }
