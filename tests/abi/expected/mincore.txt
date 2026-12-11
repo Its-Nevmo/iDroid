@@ -1,0 +1,7 @@
+page size: 16384
+three pages, the first touched: r=0 errno=0 in core 1 0 0
+this program's code: r=0 errno=0 in core 1
+unmapped: r=0 errno=0 byte -128
+above every user address: r=0 errno=0 byte -128
+no vector: r=-1 errno=14
+end: reached

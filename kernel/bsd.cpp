@@ -1192,21 +1192,33 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     }
     case B_mincore: {
       // mincore(addr, len, vec): a byte per (16 KiB) page: MINCORE_INCORE (1) when the page
-      // is in memory (any of the host's pages in it: touching one faults the guest's page). As XNU: any range inside the user address space succeeds, and pages
-      // nothing is mapped at report 0; only a range outside it is EINVAL. (libsqlite3
-      // checks callers' function pointers this way before it calls them.)
+      // is in memory (any of the host's pages in it: touching one faults the guest's page).
+      // As XNU (tests/abi/mincore.c): no address is refused, not even one no process can
+      // have; a page nothing is mapped at reads as MINCORE_ANONYMOUS (0x80) alone.
+      // (libsqlite3 checks callers' function pointers this way before it calls them.)
       uint64_t lo = vm::round_down(a[0]), hi = vm::round_up(a[0] + a[1]);
-      if (hi < lo || !vm::range_in_guest(lo, hi - lo)) return Sys::fail(d::EINVAL_);
-      uint64_t pages = (hi - lo) / vm::kPage;
-      if (!vm::range_in_guest(a[2], pages)) return Sys::fail(d::EFAULT_);
+      uint64_t pages = hi > lo ? (hi - lo) / vm::kPage : 0;
+      if (pages && !vm::range_in_guest(a[2], pages)) return Sys::fail(d::EFAULT_);
       long host_page = sysconf(_SC_PAGESIZE);
       uint64_t per = vm::kPage / static_cast<uint64_t>(host_page);  // host pages in a guest page
       for (uint64_t i = 0; i < pages; ++i) {
         unsigned char hv[16] = {};
-        bool in = false;
-        if (per <= sizeof hv && ::mincore(reinterpret_cast<void*>(lo + i * vm::kPage), vm::kPage, hv) == 0)
-          for (uint64_t k = 0; k < per; ++k) in |= hv[k] & 1;
-        *gp<uint8_t>(a[2] + i) = in ? 1 : 0;
+        bool in = false, mapped = false;
+        // The allocator says whether the guest has anything there (the host has the whole of
+        // the guest's address space reserved, so it knows no hole).
+        // Each page by itself: a range may begin inside the guest's space and end past it.
+        uint64_t page = lo + i * vm::kPage;
+        if (per <= sizeof hv && vm::range_in_guest(page, vm::kPage) && !vm::is_free(page, vm::kPage)) {
+          // The host refuses a range with a hole in it: one of its pages at a time.
+          for (uint64_t k = 0; k < per; ++k) {
+            void* at = reinterpret_cast<void*>(page + k * static_cast<uint64_t>(host_page));
+            if (::mincore(at, static_cast<size_t>(host_page), hv + k) == 0) {
+              mapped = true;
+              in |= hv[k] & 1;
+            }
+          }
+        }
+        *gp<uint8_t>(a[2] + i) = mapped ? (in ? 1 : 0) : 0x80;
       }
       return Sys::ok();
     }
