@@ -1,0 +1,715 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Its-Nevmo <48303251+Its-Nevmo@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 13:08:07 +0000
+Subject: [PATCH] iDroid fork: two-plane XR10 stand-in blends, Adreno cache and
+ barrier trims
+
+The fork's changes that upstream's series does not carry, on top of it:
+- A two-plane XR10 color-plane blend that neither Vulkan's blend nor the shader's
+  (upstream #152) carries out takes a near stand-in instead of a refused pipeline
+  (WebKit's GPU process ends on a refusal). Android only; IDROID_TWO_PLANE_EXACT=1 (the
+  app's "two-plane-blend" in files/guest-off) refuses them as before. gpu-host.log names
+  each blend so replaced.
+- Vulkan image format queries cached and redundant inter-pass barriers elided (bd5b31c).
+- Two Core Animation pipelines the Adreno 830 refused are built (999c331).
+
+Signed-off-by: Its-Nevmo <48303251+Its-Nevmo@users.noreply.github.com>
+---
+ crates/metal2vulkan-runtime/src/command.rs    | 22 ++++++
+ crates/metal2vulkan-runtime/src/device.rs     | 71 ++++++++++++++++++-
+ .../src/render_encoder.rs                     | 42 +++++++----
+ .../metal2vulkan/src/lower/fragment/color.rs  |  4 +-
+ crates/metal2vulkan/src/lower/fragment/mod.rs | 13 +++-
+ .../metal2vulkan/src/metal/format/planes.rs   |  6 +-
+ .../metal2vulkan/src/metal/resource_word.rs   |  4 +-
+ .../src/pipeline/extended_blend.rs            | 70 ++++++++++++++++++
+ .../src/pipeline/extended_blend/tests.rs      | 54 ++++++++++++++
+ .../src/pipeline/link/graphics.rs             |  6 +-
+ .../metal2vulkan/src/pipeline/lower_inputs.rs | 48 ++++++++++++-
+ .../tests/engine_extended_range/targets.rs    | 55 ++++++++++++--
+ 12 files changed, 365 insertions(+), 30 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/command.rs b/crates/metal2vulkan-runtime/src/command.rs
+index 2264105428cc67bdf82334234e35f8d3346d1af3..bf77dc825edb0009e4c3c35015bf887059632dc5 100644
+--- a/crates/metal2vulkan-runtime/src/command.rs
++++ b/crates/metal2vulkan-runtime/src/command.rs
+@@ -263,6 +263,9 @@ pub(crate) struct Building {
+     /// reaches every later command ([`Reach::Commands`]), whatever the command that pays it
+     /// names.
+     owed_all: bool,
++    /// A render pass ended with [`Metric::PassHomeBarriers`] (`ALL_COMMANDS -> ALL_COMMANDS`),
++    /// and no GPU command, signal, or split has been recorded since.
++    pass_home_ordered: bool,
+     /// A dispatch wrote since the last barrier that reached indirect argument reads: a barrier
+     /// between dispatches leaves them out unless the dispatch after it is indirect, so an
+     /// indirect dispatch after such a write needs one that reaches them.
+@@ -544,6 +547,7 @@ impl CommandBuffer {
+                         stamps: None,
+                         owed: None,
+                         owed_all: false,
++                        pass_home_ordered: false,
+                         args_unordered: false,
+                         bound: None,
+                         views: crate::bound::Held::default(),
+@@ -1259,6 +1263,7 @@ impl Building {
+                 // Its end barrier pays what is owed and starts the hazard sets again.
+                 self.owed = None;
+                 self.owed_all = false;
++                self.pass_home_ordered = false;
+                 self.args_unordered = false;
+                 if let Some(recorder) = &mut self.gpu.recorder {
+                     recorder.hazards.clear();
+@@ -1277,6 +1282,7 @@ impl Building {
+     /// on: one kept after the signal is kept for the command that splits
+     /// ([`keep_texture`](Self::keep_texture)).
+     fn split(&mut self) -> Result<(), Error> {
++        self.pass_home_ordered = false;
+         self.close(&[], None)?;
+         let last = self.last();
+         let mut next = Segment::default();
+@@ -1288,6 +1294,7 @@ impl Building {
+     }
+ 
+     fn wait(&mut self, event: &Arc<EventInner>, value: u64) -> Result<(), Error> {
++        self.pass_home_ordered = false;
+         let last = self.last();
+         if last.command.is_some() || !last.signals.is_empty() {
+             self.split()?;
+@@ -1297,6 +1304,7 @@ impl Building {
+     }
+ 
+     fn signal(&mut self, event: &Arc<EventInner>, value: u64) {
++        self.pass_home_ordered = false;
+         let signals = &mut self.last().signals;
+         match signals
+             .iter_mut()
+@@ -1341,6 +1349,7 @@ impl Building {
+         let command = self.current()?;
+         self.owed = None;
+         self.owed_all = false;
++        self.pass_home_ordered = false;
+         self.args_unordered = false;
+         self.hazards().clear();
+         Ok(command)
+@@ -1365,6 +1374,7 @@ impl Building {
+     /// The current segment's command buffer, begun where it has none. Commands after a signal go
+     /// in a new segment.
+     fn current(&mut self) -> Result<vk::CommandBuffer, Error> {
++        self.pass_home_ordered = false;
+         if !self.last().signals.is_empty() {
+             self.split()?;
+         }
+@@ -1511,9 +1521,21 @@ impl Building {
+     /// everything before it: the command that pays it reads them first, to count it by what that
+     /// command depends on.
+     pub(crate) fn owe(&mut self, cause: Owed) {
++        self.pass_home_ordered = false;
+         self.owed = Some(self.owed.map_or(cause, |owed| owed.min(cause)));
+     }
+ 
++    /// Marks that a render pass just ended with `PassHomeBarriers` (`ALL_COMMANDS -> ALL_COMMANDS`),
++    /// so an immediately following render pass needs no duplicate global memory barrier.
++    pub(crate) fn mark_pass_home_ordered(&mut self) {
++        self.pass_home_ordered = true;
++    }
++
++    /// Consumes and returns whether the immediately preceding action was `PassHomeBarriers`.
++    pub(crate) fn take_pass_home_ordered(&mut self) -> bool {
++        std::mem::replace(&mut self.pass_home_ordered, false)
++    }
++
+     /// A render pass ended with no attachment to move home: the barrier that orders it before
+     /// later commands is owed, recorded first by the segment's next command, reaching every later
+     /// command, or paid by the segment's end barrier where none follows. A command buffer that
+diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
+index 960f43237aa562f3be45a6e57be98710b65f6eaf..e670c88f60a0c7c50a839db45caa7600249a8a75 100644
+--- a/crates/metal2vulkan-runtime/src/device.rs
++++ b/crates/metal2vulkan-runtime/src/device.rs
+@@ -38,7 +38,7 @@ use std::collections::HashMap;
+ use std::ffi::{c_char, CString};
+ use std::path::PathBuf;
+ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+-use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
++use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, Weak};
+ use std::thread::{self, JoinHandle};
+ use std::time::{Duration, Instant};
+ 
+@@ -244,6 +244,49 @@ fn role(core: &Arc<Core>) -> Role {
+     }
+ }
+ 
++#[derive(Clone, PartialEq, Eq, Hash)]
++struct ImageFormatKey {
++    format: vk::Format,
++    ty: vk::ImageType,
++    tiling: vk::ImageTiling,
++    usage: vk::ImageUsageFlags,
++    flags: vk::ImageCreateFlags,
++    view_formats: Vec<vk::Format>,
++}
++
++/// Extracts an immutable cache key for `info` when its `p_next` chain contains at most
++/// `VkImageFormatListCreateInfo`. Returns `None` if any other extension struct is chained.
++fn image_format_cache_key(info: &vk::PhysicalDeviceImageFormatInfo2<'_>) -> Option<ImageFormatKey> {
++    let mut view_formats = Vec::new();
++    let mut next = info.p_next as *const vk::BaseInStructure<'_>;
++    while !next.is_null() {
++        // SAFETY: `info.p_next` points to a valid chain of Vulkan input structures for the call.
++        let header = unsafe { &*next };
++        match header.s_type {
++            vk::StructureType::IMAGE_FORMAT_LIST_CREATE_INFO => {
++                // SAFETY: `s_type` identifies `VkImageFormatListCreateInfo`.
++                let list = unsafe { &*(next.cast::<vk::ImageFormatListCreateInfo<'_>>()) };
++                if list.view_format_count > 0 && !list.p_view_formats.is_null() {
++                    for i in 0..list.view_format_count as usize {
++                        // SAFETY: `p_view_formats` holds `view_format_count` formats.
++                        view_formats.push(unsafe { *list.p_view_formats.add(i) });
++                    }
++                }
++            }
++            _ => return None,
++        }
++        next = header.p_next;
++    }
++    Some(ImageFormatKey {
++        format: info.format,
++        ty: info.ty,
++        tiling: info.tiling,
++        usage: info.usage,
++        flags: info.flags,
++        view_formats,
++    })
++}
++
+ /// The device itself: what the runtime's threads, every block and every object a command buffer
+ /// keeps hold.
+ pub(crate) struct Core {
+@@ -447,6 +490,9 @@ pub(crate) struct Core {
+     pub(crate) constexprs: Mutex<HashMap<(u32, [u64; 2]), Constexpr>>,
+     /// [`Device::minimum_linear_texture_alignment`]'s answers, one per pixel format asked.
+     pub(crate) linear_alignments: Mutex<HashMap<metal2vulkan::metal::PixelFormat, u64>>,
++    /// [`Core::image_format_properties`]'s immutable-device answers (`VkPhysicalDeviceImageFormatInfo2`
++    /// with at most `VkImageFormatListCreateInfo` in `p_next`).
++    image_format_cache: RwLock<HashMap<ImageFormatKey, Option<vk::ImageFormatProperties>>>,
+     /// What a texture buffer's offset and width take
+     /// ([`Device::minimum_texture_buffer_alignment`]).
+     pub(crate) texels: crate::texture::TexelLimits,
+@@ -1073,6 +1119,7 @@ impl Device {
+             samplers: Mutex::new(SamplerTable::new(sampler_cap)),
+             constexprs: Mutex::new(HashMap::new()),
+             linear_alignments: Mutex::new(HashMap::new()),
++            image_format_cache: RwLock::new(HashMap::new()),
+             texels,
+             copied_overs: AtomicUsize::new(0),
+             limits,
+@@ -2006,15 +2053,33 @@ impl Core {
+         {
+             return None;
+         }
++        let key = image_format_cache_key(info);
++        if let Some(key) = &key {
++            let cache = self
++                .image_format_cache
++                .read()
++                .unwrap_or_else(PoisonError::into_inner);
++            if let Some(&cached) = cache.get(key) {
++                return cached;
++            }
++        }
+         let mut properties = vk::ImageFormatProperties2::default();
+         // SAFETY: the physical device is the instance's, which is Vulkan 1.3.
+-        unsafe {
++        let queried = unsafe {
+             self.instance
+                 .vk()
+                 .get_physical_device_image_format_properties2(self.physical, info, &mut properties)
+         }
+         .ok()
+-        .map(|()| properties.image_format_properties)
++        .map(|()| properties.image_format_properties);
++        if let Some(key) = key {
++            let mut cache = self
++                .image_format_cache
++                .write()
++                .unwrap_or_else(PoisonError::into_inner);
++            cache.insert(key, queried);
++        }
++        queried
+     }
+ 
+     /// The device's features for `format`: its linear tiling's, then its optimal tiling's.
+diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
+index d2d1e5347403eb49737c2ea2d546f2ba111167a2..c3e0614f57a0ce2a8fa6986ed6d5a12d5d35cb41 100644
+--- a/crates/metal2vulkan-runtime/src/render_encoder.rs
++++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
+@@ -1162,6 +1162,7 @@ fn begin(
+     }
+     building.overs_before(overs(), false)?;
+     let opens = building.opens_command_buffer();
++    let already_ordered = building.take_pass_home_ordered();
+     let command = building.ordered_command()?;
+     // The attachments and resolve textures the pass writes, marked after `ordered_command`, which
+     // may have split the recording at a signal: the marks are the pass's own segment's
+@@ -1210,18 +1211,34 @@ fn begin(
+     let device = &core.device;
+     // A pass that opens its command buffer and moves no attachment needs no first barrier: each
+     // earlier command buffer on the queue ended with one that orders it before every later
+-    // command.
+-    if !(opens && away.is_empty()) {
+-        // SAFETY: the command buffer records outside any render pass and keeps each attachment's
+-        // texture until it retires; each attachment is in its home layout between commands,
+-        // which the barrier moves to the layout the pass names.
+-        unsafe {
+-            device.cmd_pipeline_barrier2(
+-                command,
+-                &vk::DependencyInfo::default()
+-                    .memory_barriers(&earlier)
+-                    .image_memory_barriers(&away),
+-            );
++    // command. Likewise when the preceding render pass just ended with `PassHomeBarriers`
++    // (`ALL_COMMANDS -> ALL_COMMANDS`) and no commands ran since: a second global memory barrier
++    // is redundant, and layout moves need no additional source cache flush.
++    if !((opens || already_ordered) && away.is_empty()) {
++        if already_ordered {
++            for b in &mut away {
++                b.src_access_mask = vk::AccessFlags2::NONE;
++            }
++            // SAFETY: as below; caches are already available/visible from the preceding pass's
++            // `PassHomeBarriers` global memory barrier.
++            unsafe {
++                device.cmd_pipeline_barrier2(
++                    command,
++                    &vk::DependencyInfo::default().image_memory_barriers(&away),
++                );
++            }
++        } else {
++            // SAFETY: the command buffer records outside any render pass and keeps each attachment's
++            // texture until it retires; each attachment is in its home layout between commands,
++            // which the barrier moves to the layout the pass names.
++            unsafe {
++                device.cmd_pipeline_barrier2(
++                    command,
++                    &vk::DependencyInfo::default()
++                        .memory_barriers(&earlier)
++                        .image_memory_barriers(&away),
++                );
++            }
+         }
+         building.count(Metric::PassStartBarriers);
+     }
+@@ -5327,6 +5344,7 @@ impl RenderCommandEncoder {
+                 );
+             }
+             building.count(Metric::PassHomeBarriers);
++            building.mark_pass_home_ordered();
+         }
+         // A resolve into a resolve image copies its render area into the buffer's bytes, at the
+         // texture's pitch, after the barrier that moved the image home; the barrier that orders
+diff --git a/crates/metal2vulkan/src/lower/fragment/color.rs b/crates/metal2vulkan/src/lower/fragment/color.rs
+index 2a511d25b959775992716d81a05cf04b01f4e478..a2d9eae4dbb73f1588ba189700f5ba1e1e7ee729 100644
+--- a/crates/metal2vulkan/src/lower/fragment/color.rs
++++ b/crates/metal2vulkan/src/lower/fragment/color.rs
+@@ -476,7 +476,7 @@ pub(super) fn value(
+ /// level 0 of the calling fragment's own pixel, its byte's value rounded to `half` as the colour's
+ /// decode rounds (`narrow::round`). The element is uniform over the draw. A fetch, its lane's
+ /// narrowing (a conversion and its widening, where it is one) and a shuffle.
+-fn plane_alpha(
++pub(crate) fn plane_alpha(
+     cx: &mut EmitCx<'_>,
+     fb: &mut FunctionBuilder<'_>,
+     color: u32,
+@@ -524,7 +524,7 @@ fn plane_alpha(
+ /// the invocation's sample for a per-sample function; for a color read in place
+ /// (`FragmentPlan::in_place_colors`), its input attachment's where its pushed word's bit 31 is set
+ /// (`fragment::input`).
+-pub(super) fn input_texel<'c>(
++pub(crate) fn input_texel<'c>(
+     cx: &mut EmitCx<'c>,
+     fb: &mut FunctionBuilder<'_>,
+     color: u32,
+diff --git a/crates/metal2vulkan/src/lower/fragment/mod.rs b/crates/metal2vulkan/src/lower/fragment/mod.rs
+index ef4c699d4d927c5fd86d7d0c1180601b786ffbc3..b7f2ee31c9fd72040520b8a6381558a8b43e013b 100644
+--- a/crates/metal2vulkan/src/lower/fragment/mod.rs
++++ b/crates/metal2vulkan/src/lower/fragment/mod.rs
+@@ -40,7 +40,7 @@
+ //! - `map_screen_to_physical_coordinates` and its inverse never reach lowering: canon compiles
+ //!   every overload, `float2` and `uint2`, to the rate map's decoder (`air::canon::rate_map`).
+ 
+-mod color;
++pub(crate) mod color;
+ mod coverage;
+ mod discard;
+ pub(crate) mod fetch;
+@@ -277,7 +277,16 @@ pub fn finish(cx: &mut SelectCx<'_>, m: &mut Meter) -> Result<(), Error> {
+     }
+     coverage::finish(cx)?;
+     let interlock = if rog::declared(cx) {
+-        Some(rog::mode(cx)?)
++        match rog::mode(cx) {
++            Ok(mode) => Some(mode),
++            // iDroid: a device without fragment shader pixel interlock (Adreno 830) would refuse
++            // the function, and Core Animation's inplace_copy (a raster order group on the
++            // texture it reads and writes) aborts backboardd with it. Each of its fragments
++            // reads and writes its own pixel, so the body runs unordered instead: overlapping
++            // fragments of one draw may race, where Metal would order them.
++            Err(_) if cx.stage == Stage::Fragment => None,
++            Err(e) => return Err(e),
++        }
+     } else {
+         None
+     };
+diff --git a/crates/metal2vulkan/src/metal/format/planes.rs b/crates/metal2vulkan/src/metal/format/planes.rs
+index 6e86cc1bdb9decdf8e32e376a96a841d86825411..43d2c09048bf1ef5fec6d238da88e3a5878dfca3 100644
+--- a/crates/metal2vulkan/src/metal/format/planes.rs
++++ b/crates/metal2vulkan/src/metal/format/planes.rs
+@@ -51,7 +51,11 @@ pub fn plane_formats(pf: PixelFormat) -> Option<[PixelFormat; 2]> {
+         (10, false, ChromaSubsampling::Chroma420, YCbCrReads::Converted) => {
+             Some([PixelFormat::R16Unorm, PixelFormat::RG16Unorm])
+         }
+-        (8, false, ChromaSubsampling::Chroma420, YCbCrReads::Codes)
++        // iDroid: `YCBCR8_420_2P` too (`(8, 420, Converted)`), the format of a `'420v'` or
++        // `'420f'` surface's texture (Photos' thumbnails and video frames), which was otherwise
++        // refused over the surface's planes: its reads are Metal's texels, its linear samples
++        // the device's filter of each plane, converted (`PrecisionNote::PlaneSampleConversion`).
++        (8, false, ChromaSubsampling::Chroma420, YCbCrReads::Codes | YCbCrReads::Converted)
+         | (8, false, ChromaSubsampling::Chroma444, YCbCrReads::Codes | YCbCrReads::Converted) => {
+             Some([PixelFormat::R8Unorm, PixelFormat::RG8Unorm])
+         }
+diff --git a/crates/metal2vulkan/src/metal/resource_word.rs b/crates/metal2vulkan/src/metal/resource_word.rs
+index 35f0abbc750b1a4f32ac1ec3b254e93e4a1117ad..50b270d259ed073f67245a34baf5cc305432b987 100644
+--- a/crates/metal2vulkan/src/metal/resource_word.rs
++++ b/crates/metal2vulkan/src/metal/resource_word.rs
+@@ -266,7 +266,9 @@ mod tests {
+             TextureWord(full_709).ycbcr_conversion(),
+             Ok(Some((YCbCrRange::Full, YCbCrMatrix::Bt709)))
+         );
+-        let eight = PixelFormat::YCBCR84202P;
++        // iDroid: YCBCR8_420_2P is held as its planes (`metal::format::plane_formats`); the 4:2:2
++        // format is not.
++        let eight = PixelFormat::YCBCR84222P;
+         let none = TextureWord::of_ycbcr(eight, d, YCbCrRange::Video, YCbCrMatrix::Bt601);
+         assert_eq!(none, None);
+         assert_eq!(
+diff --git a/crates/metal2vulkan/src/pipeline/extended_blend.rs b/crates/metal2vulkan/src/pipeline/extended_blend.rs
+index 6156f7a6566215f3e5a672882d16860fb9c53dfb..bada81878eaa887ae0020c2900fbcd1291ec33a4 100644
+--- a/crates/metal2vulkan/src/pipeline/extended_blend.rs
++++ b/crates/metal2vulkan/src/pipeline/extended_blend.rs
+@@ -379,6 +379,76 @@ pub(crate) fn shader_blend_needs_dst_alpha(b: &ExtendedUnormBlend) -> bool {
+     weighs(b.rgb_operation) && (uses(b.source_rgb) || uses(b.destination_rgb))
+ }
+ 
++/// iDroid: a blend of `RGB10A8_2P_XR10`'s color plane that [`covered`] holds, standing in for
++/// Metal's `b` where neither Vulkan's blend nor the shader's ([`shader_blend_supported`]) carries
++/// it out (`None` where one does, or for another format). The color plane's
++/// blend cannot read the alpha plane, nor the source's color past color attachment 0, and every
++/// refused pipeline aborts the process that asked for it (WebKit's GPU process, and with it
++/// Safari's page: `fixed_frag_lph_cph`, "cause TwoPlaneBlend"). So the alpha plane is taken as
++/// opaque, as `BGR10_XR`'s is (a destination alpha 1, a saturated source alpha 0 in a color term),
++/// the source's color as a destination factor is read as its alpha (a premultiplied source's
++/// coverage), and a factor nothing here reads (a destination color, the blend color) as the
++/// nearest of one and the source's alpha; a reverse subtraction keeps the destination. The alpha
++/// plane's own blend ([`plane_blend`]) is Metal's: only the color terms change. Where a stand-in
++/// differs from Metal's blend the colors can differ; the pipeline carries the blend notes
++/// ([`notes`]) of the stand-in, and the host logs each blend it stands in for once.
++pub(crate) fn two_plane_stand_in(
++    pf: PixelFormat,
++    b: &ExtendedUnormBlend,
++) -> Option<ExtendedUnormBlend> {
++    use BlendFactor as F;
++    // Upstream #152 lowers most uncovered blends exactly in the fragment shader
++    // ([`shader_blend_supported`]); a stand-in is left for those it refuses (the blend color, a
++    // second output's factors).
++    if !planes(pf) || covered(pf, b) || shader_blend_supported(pf, b) {
++        return None;
++    }
++    let source = |f: BlendFactor| match f {
++        F::DestinationAlpha => F::One,
++        F::OneMinusDestinationAlpha | F::SourceAlphaSaturated => F::Zero,
++        F::DestinationColor
++        | F::OneMinusDestinationColor
++        | F::BlendColor
++        | F::OneMinusBlendColor
++        | F::BlendAlpha
++        | F::OneMinusBlendAlpha
++        | F::Source1Color
++        | F::OneMinusSource1Color
++        | F::Source1Alpha
++        | F::OneMinusSource1Alpha
++        | F::Unspecialized => F::One,
++        other => other,
++    };
++    let destination = |f: BlendFactor| match f {
++        F::DestinationAlpha | F::DestinationColor | F::BlendColor | F::BlendAlpha => F::One,
++        F::OneMinusDestinationAlpha | F::SourceAlphaSaturated => F::Zero,
++        F::SourceColor | F::Source1Color | F::Source1Alpha => F::SourceAlpha,
++        F::OneMinusSourceColor
++        | F::OneMinusDestinationColor
++        | F::OneMinusBlendColor
++        | F::OneMinusBlendAlpha
++        | F::OneMinusSource1Color
++        | F::OneMinusSource1Alpha
++        | F::Unspecialized => F::OneMinusSourceAlpha,
++        other => other,
++    };
++    let mut s = *b;
++    match b.rgb_operation {
++        BlendOperation::ReverseSubtract | BlendOperation::Unspecialized => {
++            s.source_rgb = F::Zero;
++            s.destination_rgb = F::One;
++            s.rgb_operation = BlendOperation::Add;
++        }
++        _ => {
++            s.source_rgb = source(b.source_rgb);
++            s.destination_rgb = destination(b.destination_rgb);
++        }
++    }
++    // Every color term this leaves is one `reads` takes; one it would not is left as Metal's,
++    // which [`covered`] then refuses as before.
++    covered(pf, &s).then_some(s)
++}
++
+ /// The value of `X`, the source term the function writes ([`window_holds`]), of Metal's source
+ /// factor `src`, destination factor `dst` and operation `op` in a term of the color (`alpha`
+ /// false) or the alpha at an attachment of `pf`, for the clamped source `(s, a)` ([`factor_value`])
+diff --git a/crates/metal2vulkan/src/pipeline/extended_blend/tests.rs b/crates/metal2vulkan/src/pipeline/extended_blend/tests.rs
+index 564ebcf796019b3cd8fab4e64785077f910ddc50..742199fde29365b740b28670da20fb824fdf358e 100644
+--- a/crates/metal2vulkan/src/pipeline/extended_blend/tests.rs
++++ b/crates/metal2vulkan/src/pipeline/extended_blend/tests.rs
+@@ -429,3 +429,57 @@ fn bgr10_multi_attachment_uses_first_alpha_without_dual_source() {
+     assert_eq!(b.lanes, None);
+     assert!(!b.state.reads_second_output());
+ }
++
++/// iDroid: every color blend of `RGB10A8_2P_XR10` that neither Vulkan's blend nor the shader's
++/// ([`shader_blend_supported`]) carries out has a stand-in ([`two_plane_stand_in`]) that the
++/// module covers, which keeps the covered factors Metal gave and the alpha terms as they are; a
++/// blend one of them carries out, and a blend of another format, has none.
++#[test]
++fn every_refused_two_plane_blend_has_a_covered_stand_in() {
++    use BlendFactor as F;
++    let pf = PixelFormat::RGB10A82PXR10;
++    let mut stood_in = 0;
++    for &src in BlendFactor::ALL {
++        for &dst in BlendFactor::ALL {
++            for &op in BlendOperation::ALL {
++                let b = blend(src, dst, op);
++                for other in [PixelFormat::BGR10XR, PixelFormat::BGRA10XR] {
++                    assert_eq!(two_plane_stand_in(other, &b), None);
++                }
++                let Some(s) = two_plane_stand_in(pf, &b) else {
++                    assert!(
++                        covered(pf, &b) || shader_blend_supported(pf, &b),
++                        "{src:?} {dst:?} {op:?}: refused, no stand-in"
++                    );
++                    continue;
++                };
++                stood_in += 1;
++                assert!(!covered(pf, &b) && !shader_blend_supported(pf, &b));
++                assert!(covered(pf, &s), "{src:?} {dst:?} {op:?} -> {s:?}");
++                assert_eq!(
++                    (s.source_alpha, s.destination_alpha, s.alpha_operation),
++                    (b.source_alpha, b.destination_alpha, b.alpha_operation)
++                );
++                let kept = [F::Zero, F::One, F::SourceAlpha, F::OneMinusSourceAlpha];
++                if op != BlendOperation::ReverseSubtract && op != BlendOperation::Unspecialized {
++                    if kept.contains(&dst) {
++                        assert_eq!(s.destination_rgb, dst, "{src:?} {dst:?} {op:?}");
++                    }
++                    if folds(pf, src) {
++                        assert_eq!(s.source_rgb, src, "{src:?} {dst:?} {op:?}");
++                    }
++                }
++            }
++        }
++    }
++    assert!(stood_in > 0);
++    // Destination-over (Porter-Duff) is the shader's (#152); the blend color is stood in for.
++    let over = blend(F::OneMinusDestinationAlpha, F::One, BlendOperation::Add);
++    assert!(shader_blend_supported(pf, &over));
++    assert_eq!(two_plane_stand_in(pf, &over), None);
++    let constant = two_plane_stand_in(pf, &blend(F::BlendColor, F::Zero, BlendOperation::Add));
++    assert_eq!(
++        constant.map(|s| (s.source_rgb, s.destination_rgb)),
++        Some((F::One, F::Zero))
++    );
++}
+diff --git a/crates/metal2vulkan/src/pipeline/link/graphics.rs b/crates/metal2vulkan/src/pipeline/link/graphics.rs
+index b6daac0817b8f7f038ec1c9e96cb583d444ddacd..9830da1d5b0c196f8da8f514f5981f669a99c52e 100644
+--- a/crates/metal2vulkan/src/pipeline/link/graphics.rs
++++ b/crates/metal2vulkan/src/pipeline/link/graphics.rs
+@@ -1304,7 +1304,11 @@ fn check_outputs(
+     }
+     // VUID-RuntimeSpirv-Fragment-06427: with dual-source blending, the attachments written stay
+     // within the dual-source limit.
+-    if written.len() as u64 > u64::from(max) {
++    // iDroid experiment: Core Animation's path_blit blends color(0) with its second output and
++    // writes two more attachments plainly. Drivers with a limit of 1 (Adreno 830) would refuse
++    // the pipeline, and backboardd aborts on the refusal; where only attachment 0 reads a second
++    // output, the pipeline is built outside the VUID instead.
++    if written.len() as u64 > u64::from(max) && dual != [0] {
+         return Err(over(written.len() as u64));
+     }
+     Ok(())
+diff --git a/crates/metal2vulkan/src/pipeline/lower_inputs.rs b/crates/metal2vulkan/src/pipeline/lower_inputs.rs
+index 9fa801c5ee05ee0e14b8c6532cddd041a4b8a3ec..6a86349a7f94a7d5e8efeb01175d9eff7bc69b21 100644
+--- a/crates/metal2vulkan/src/pipeline/lower_inputs.rs
++++ b/crates/metal2vulkan/src/pipeline/lower_inputs.rs
+@@ -931,14 +931,26 @@ impl ExtendedUnormBlend {
+     /// (`ColorAttachmentDescriptor::specialized`).
+     pub fn of(c: &crate::pipeline::ColorAttachmentDescriptor) -> ExtendedUnormBlend {
+         let c = c.specialized();
+-        ExtendedUnormBlend {
++        let metal = ExtendedUnormBlend {
+             source_rgb: c.source_rgb_blend_factor,
+             destination_rgb: c.destination_rgb_blend_factor,
+             rgb_operation: c.rgb_blend_operation,
+             source_alpha: c.source_alpha_blend_factor,
+             destination_alpha: c.destination_alpha_blend_factor,
+             alpha_operation: c.alpha_blend_operation,
++        };
++        // iDroid: on Android, a two-plane XR10 color plane's blend that the translator would
++        // refuse takes a stand-in (`pipeline::extended_blend::two_plane_stand_in`), unless
++        // `IDROID_TWO_PLANE_EXACT=1` (the app's "two-plane-blend" in files/guest-off).
++        if idroid_two_plane_stand_ins() {
++            if let Some(s) =
++                crate::pipeline::extended_blend::two_plane_stand_in(c.pixel_format, &metal)
++            {
++                idroid_log_stand_in(&metal, &s);
++                return s;
++            }
+         }
++        metal
+     }
+ 
+     /// Whether this blend stores its source as it is at an attachment of `pf`: one and zero,
+@@ -962,6 +974,40 @@ impl ExtendedUnormBlend {
+     }
+ }
+ 
++/// iDroid: whether two-plane XR10 blends take stand-ins
++/// ([`ExtendedUnormBlend::of`]): on Android, unless `IDROID_TWO_PLANE_EXACT=1`. Read once.
++fn idroid_two_plane_stand_ins() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| {
++        cfg!(target_os = "android")
++            && std::env::var("IDROID_TWO_PLANE_EXACT").as_deref() != Ok("1")
++    })
++}
++
++/// iDroid: one line on the host's standard error (gpu-host.log) for each Metal blend a stand-in
++/// takes the place of, the first time.
++fn idroid_log_stand_in(metal: &ExtendedUnormBlend, s: &ExtendedUnormBlend) {
++    static SEEN: std::sync::Mutex<Vec<ExtendedUnormBlend>> = std::sync::Mutex::new(Vec::new());
++    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
++    if seen.contains(metal) {
++        return;
++    }
++    seen.push(*metal);
++    eprintln!(
++        "metal2vulkan: two-plane XR10 blend stood in for: rgb {:?} {:?} {:?}, alpha {:?} {:?} {:?} \
++         -> rgb {:?} {:?} {:?}",
++        metal.source_rgb,
++        metal.destination_rgb,
++        metal.rgb_operation,
++        metal.source_alpha,
++        metal.destination_alpha,
++        metal.alpha_operation,
++        s.source_rgb,
++        s.destination_rgb,
++        s.rgb_operation
++    );
++}
++
+ /// One channel of the second output a fragment function writes for an attachment held with its
+ /// channels rotated (`LoweringInputs::rotated_factors`): a constant, or a channel of its first
+ /// output to the attachment as the function returns it, so the blend reads the very value
+diff --git a/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs b/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
+index f24b49a0fd32ae6eca5b219c75936f390ebf0d49..c30db814efe56999788699d5adb1bfe5121ffcc1 100644
+--- a/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
++++ b/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
+@@ -315,11 +315,12 @@ fn fragment_outputs_to_unorm_targets_write_codes() {
+                             .unwrap_or_else(|e| panic!("{what}: L3: {e}"));
+                     }
+                 }
+-                // Premultiplied source-over, and destination-over, which reads the destination's
+-                // alpha.
++                // Premultiplied source-over, destination-over (which reads destination alpha), and
++                // blend-constant (refused as unsupported).
+                 for (name, factors) in [
+                     ("over", [F::One, F::OneMinusSourceAlpha]),
+                     ("destination-over", [F::OneMinusDestinationAlpha, F::One]),
++                    ("constant", [F::BlendColor, F::One]),
+                 ] {
+                     let what = format!("{stem} {entry} {pf:?} {name}");
+                     let mut r = pipeline_of(pf, ColorWriteMask::ALL, true);
+@@ -330,7 +331,7 @@ fn fragment_outputs_to_unorm_targets_write_codes() {
+                     c.destination_alpha_blend_factor = factors[1];
+                     let inputs = fragment_inputs(&r, &p);
+                     let compiled = compile_with(&bc, entry, &p, &inputs);
+-                    if (four || planes) && name == "destination-over" {
++                    if name == "constant" || (four && name == "destination-over") {
+                         let e = compiled.expect_err("refused");
+                         assert!(is_format_refusal(&e), "{what}: {e:?}");
+                         if planes {
+@@ -342,6 +343,46 @@ fn fragment_outputs_to_unorm_targets_write_codes() {
+                         }
+                         continue;
+                     }
++                    if planes && name == "destination-over" {
++                        // Shader-emulated two-plane destination-over reads the alpha plane: it
++                        // needs `AttachmentFeedbackLoopLayout` when `input_attachments` is empty.
++                        let has_loop = p
++                            .fields()
++                            .enabled
++                            .features
++                            .contains(&crate::device::requirements::VkFeature::AttachmentFeedbackLoopLayout);
++                        if !has_loop {
++                            let e = compiled.expect_err("needs feedback loop without inputs");
++                            assert!(
++                                matches!(&e, Error::Unsupported(u)
++                                    if u.feature == Feature::FramebufferFetch),
++                                "{what}: {e:?}"
++                            );
++                            continue;
++                        }
++                        let f = compiled.unwrap_or_else(|e| panic!("{what}: {e}"));
++                        let l = link(&[&v, &f], &render(&r), &p)
++                            .unwrap_or_else(|e| panic!("{what}: link: {e}"));
++                        let states = &l.graphics.as_ref().expect("graphics").color_attachments;
++                        let a = states[0].expect("attachment");
++                        assert!(a.blend.is_none(), "{what}: shader-blended color plane");
++                        assert_eq!(a.write_mask, C::R | C::G | C::B | C::A, "{what}");
++                        let plane = states[1].expect("the alpha plane");
++                        assert_eq!(plane.format, vk::Format::R8_UNORM, "{what}");
++                        assert_eq!(plane.write_mask, C::R, "{what}");
++                        let pb = plane.blend.expect("the alpha plane's blend");
++                        assert_eq!(
++                            (pb.src_color, pb.dst_color, pb.color_op),
++                            (V::ONE_MINUS_DST_COLOR, V::ONE, vk::BlendOp::ADD),
++                            "{what}"
++                        );
++                        for s in [&*v, &*f] {
++                            let w = relocate(s, &l.table).expect("relocate");
++                            check_words_valid(&w, &s.requirements, &p)
++                                .unwrap_or_else(|e| panic!("{what}: L3: {e}"));
++                        }
++                        continue;
++                    }
+                     let f = compiled.unwrap_or_else(|e| panic!("{what}: {e}"));
+                     let blend = ExtendedUnormBlend::of(r.color_attachments[0].as_ref().unwrap());
+                     assert_eq!(
+@@ -871,10 +912,10 @@ fn two_plane_targets_render_their_alpha_planes_past_the_last_attachment() {
+             ),
+             other => panic!("{stem}: a plane past the attachments: {other:?}"),
+         }
+-        // Destination-over reads the destination alpha, which the alpha plane holds.
+-        let mut under = r.clone();
+-        under.color_attachments[0] = Some(blended([F::OneMinusDestinationAlpha, F::One]));
+-        let e = compile_with(&groups, "cg_five", &p, &inputs(&under, &p)).expect_err(stem);
++        // Blend-constant on two-plane stays refused naming `TwoPlaneBlend`.
++        let mut constant = r.clone();
++        constant.color_attachments[0] = Some(blended([F::BlendColor, F::One]));
++        let e = compile_with(&groups, "cg_five", &p, &inputs(&constant, &p)).expect_err(stem);
+         assert!(is_cause(&e, FormatCause::TwoPlaneBlend), "{stem}: {e}");
+     }
+ }

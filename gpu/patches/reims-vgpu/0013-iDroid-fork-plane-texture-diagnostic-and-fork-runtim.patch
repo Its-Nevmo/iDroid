@@ -1,0 +1,145 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Its-Nevmo <48303251+Its-Nevmo@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 13:08:07 +0000
+Subject: [PATCH] iDroid fork: plane-texture diagnostic and fork runtime
+ changes
+
+The fork's changes to reims-vgpu that upstream's series does not carry (the Photos
+plane-texture diagnostic and the runtime's fork changes), on top of it.
+
+Signed-off-by: Its-Nevmo <48303251+Its-Nevmo@users.noreply.github.com>
+---
+ .../src/rt_platform/buffer.rs                 | 44 +++++++++++++++++--
+ .../src/rt_platform/render_pipeline.rs        | 12 +++++
+ crates/reims-vgpu/src/graphics.rs             |  5 ++-
+ 3 files changed, 57 insertions(+), 4 deletions(-)
+
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
+index 9b2b433e6aac1b53166dab07a20a325020c3df16..3c4ecf918a8205489aa74a6c0a58513bf356a492 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
+@@ -3225,6 +3225,7 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
+                         (plane.offset, plane.bytes_per_row),
+                         (facts.chroma_offset, facts.chroma_bytes_per_row),
+                     ];
++                    idroid_note_plane_texture(&descriptor.desc(), &facts, planes);
+                     return Ok(self.ycbcr_texture(sel, descriptor, planes, conversion));
+                 }
+             }
+@@ -3235,6 +3236,36 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
+     }
+ }
+ 
++/// iDroid: the first 64 textures made over a two-plane surface's planes in this process, one
++/// line each on stderr (gpu-host.log), for Photos' grid, whose thumbnails show squeezed on the GPU
++/// and cropped on the CPU. stderr, not the `log` crate: its logger writes a warn line once per
++/// call site (`crate::core::logging`), which kept all but the first.
++fn idroid_note_plane_texture(d: &TextureDesc, facts: &SurfaceFacts, planes: [(u64, u64); 2]) {
++    static NOTED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
++    if NOTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 64 {
++        return;
++    }
++    let os = facts.pixel_format.to_be_bytes();
++    eprintln!(
++        "reims-vgpu: idroid: plane texture: format {} {}x{} type {} usage {:#x} swizzle {:?} \
++         over '{}' {}x{} planes {}, luma at {} rows {}, chroma at {} rows {}",
++        d.pixel_format,
++        d.width,
++        d.height,
++        d.texture_type,
++        d.usage,
++        d.swizzle,
++        String::from_utf8_lossy(&os),
++        facts.width,
++        facts.height,
++        facts.plane_count,
++        planes[0].0,
++        planes[0].1,
++        planes[1].0,
++        planes[1].1
++    );
++}
++
+ /// The range and matrix of rt's texture of `pf` over plane 0 of a two-plane surface of `facts`
+ /// (rt's `Buffer::new_ycbcr_texture`), for three of the four formats rt holds as their planes
+ /// (`metal2vulkan::metal::format::plane_formats`): `RGB8_420_2P` (540) and `RGB8_444_2P` (542),
+@@ -3296,6 +3327,9 @@ fn ycbcr_conversion(
+         P::RGB84202P => (*b"420v", *b"420f", true, false),
+         P::RGB84442P => (*b"444v", *b"444f", true, false),
+         P::YCBCR84442P => (*b"444v", *b"444f", false, true),
++        // iDroid: YCBCR8_420_2P, which metal2vulkan's iDroid patch holds as its planes: Photos'
++        // `'420f'` thumbnails were refused. No matrix reads as BT.601, as for `YCBCR8_444_2P`.
++        P::YCBCR84202P => (*b"420v", *b"420f", false, true),
+         // RGB10A8_2P_XR10: its texture reads neither (the doc above says why).
+         P::RGB10A82PXR10 => return Some((rt::YCbCrRange::Video, rt::YCbCrMatrix::Bt601)),
+         // YCBCR10_420_2P: unbuilt, its linear samples differing from Metal's beyond rt's
+@@ -4519,8 +4553,9 @@ mod tests {
+         assert!(over(descriptor(20, 8, 4), lone).is_none());
+         assert_eq!(counted(metal), before.0 + 1);
+         assert!(over(descriptor(20, 8, 4), plane(2, 160, Some(facts))).is_none());
+-        // YCBCR8_420_2P, YCBCR10_420_2P over plane 1 and over plane 0 of a surface with no matrix.
+-        assert!(over(descriptor(500, 8, 4), plane(0, 32, Some(facts))).is_none());
++        // YCBCR8_420_2P over plane 1 (iDroid: over plane 0 it is rt's texture over both planes),
++        // YCBCR10_420_2P over plane 1 and over plane 0 of a surface with no matrix.
++        assert!(over(descriptor(500, 8, 4), plane(1, 160, Some(facts))).is_none());
+         assert!(over(descriptor(505, 4, 2), plane(1, 160, Some(facts))).is_none());
+         assert!(over(descriptor(505, 8, 4), plane(0, 32, Some(facts))).is_none());
+         assert_eq!(
+@@ -4771,7 +4806,9 @@ mod tests {
+             };
+             let (full, weights) = match pf {
+                 540 | 542 => return codes(cr, y, cb),
+-                503 => (true, [(-8, 11483), (-2816, -5850), (14518, 8)]),
++                // iDroid: YCBCR8_420_2P over a full-range '420f' surface with no matrix (BT.601), as
++                // `YCBCR8_444_2P` over a '444f' one.
++                500 | 503 => (true, [(-8, 11483), (-2816, -5850), (14518, 8)]),
+                 // YCBCR10_420_2P over a video-range 'x420' surface of BT.2020, which no case makes
+                 // while it stays unbuilt (`ycbcr_conversion`).
+                 _ => (false, [(0, 13806), (-1540, -5349), (17614, -1)]),
+@@ -4812,6 +4849,7 @@ mod tests {
+                 (4, 2),
+             ),
+             (503, b"444f", None, (full, bt601), 8, (4, 2)),
++            (500, b"420f", None, (full, bt601), 8, (2, 1)),
+         ];
+         let (gap, unbuilt) = (RtRefusal::Gap.code(), Unbuilt::IosurfaceTexture.code());
+         for (pf, os_type, matrix, conversion, bits, chroma) in cases {
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs b/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs
+index df0cd48f8f85b1850c40ee9c0bd6e5496b201435..8dbf4f38c4fa9f1a4b00f292a506cf1cc4ab9e5b 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs
+@@ -297,6 +297,18 @@ pub fn of_descriptor(
+     let mut d = rt::RenderPipelineDescriptor::new(rt::StageSource::Function(vertex));
+     d.fragment = fragment;
+     fields(&mut d, desc).map_err(refused)?;
++    // O1 cannot blend R32 float path coverage. Keep the last coverage value
++    // at overlapping edges so QuartzCore can still build the path pipeline.
++    if cfg!(target_os = "android")
++        && desc.fragment.is_some_and(|f| f.name().starts_with("path_") && f.name().ends_with("_lph"))
++        && std::env::var("IDROID_MALI_PARTIAL").as_deref() == Ok("1")
++    {
++        if let Some(a) = &mut d.color_attachments[2] {
++            if a.pixel_format == rt::PixelFormat::R32Float {
++                a.blending_enabled = false;
++            }
++        }
++    }
+     let mut formats = [0; 8];
+     for (index, c) in &desc.colors {
+         let slot = usize::try_from(*index).ok();
+diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
+index 2579337dac3af427f1c5a9b40603b40e7a4a206b..52f86bd18b9be75d66f2e915bfca00b8ff57881b 100644
+--- a/crates/reims-vgpu/src/graphics.rs
++++ b/crates/reims-vgpu/src/graphics.rs
+@@ -1073,7 +1073,10 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
+                     | u64::from(RGFX_FEATURE_SURFACE_CACHE)
+                     | u64::from(RGFX_FEATURE_SURFACE_DEFERRED)
+                     | RGFX_FEATURE_SURFACE_DEFERRED_CARRY
+-                    | cache_every(P::SURFACE_SHAPES, pool_ledger.is_some())
++                    | cache_every(
++                        P::SURFACE_SHAPES,
++                        pool_ledger.is_some() || cfg!(target_os = "android"),
++                    )
+             } else {
+                 0
+             };

@@ -44,7 +44,7 @@ bool copy_out(uint64_t dst, const void* src, size_t n);
 Sys bsd(Ctx& c, int num, const uint64_t* a);
 
 // DNS-SD's local socket at /var/run/mDNSResponder, and descriptors passed over local
-// sockets (bsd_net.cpp). --no-dnssd: off, the guest has no local sockets by path.
+// sockets (bsd_net.cpp). --no-dnssd: kept for old ikernel.args; local sockets are upstream #357 now.
 extern bool g_dnssd_socket;
 uint64_t mach(Ctx& c, int num, const uint64_t* a);
 

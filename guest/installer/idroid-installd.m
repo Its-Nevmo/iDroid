@@ -127,20 +127,15 @@ static NSString* installEntry(NSString* entry, NSString** name) {
   if (apps.count != 1) return @"The IPA file does not have one app in it.";
   NSString* app = [payload stringByAppendingPathComponent:apps[0]];
   *name = [apps[0] stringByDeletingPathExtension];
-  NSString* infoPath = [app stringByAppendingPathComponent:@"Info.plist"];
-  NSDictionary* info = [NSDictionary dictionaryWithContentsOfFile:infoPath];
-  if (![info isKindOfClass:NSDictionary.class]) {
-    // The app converts XML Info.plists to binary ones as it unpacks (tiann/iDroid#208); an
-    // entry from an older app may still hold XML: either format through the serializer.
-    NSData* raw = [NSData dataWithContentsOfFile:infoPath];
-    id parsed = raw ? [NSPropertyListSerialization propertyListWithData:raw options:NSPropertyListImmutable format:NULL error:nil] : nil;
-    info = [parsed isKindOfClass:NSDictionary.class] ? parsed : nil;
-    if (info) {
-      NSData* binary = [NSPropertyListSerialization dataWithPropertyList:info format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
-      if (binary) [binary writeToFile:infoPath atomically:YES];
-      NSLog(@"%@: read through NSPropertyListSerialization%@", infoPath, binary ? @", rewritten as binary" : @"");
-    }
-  }
+  // Info.plist in either format, binary or XML (what some tools that decrypt an IPA write): the
+  // file's bytes through the parser that takes both, and its own words where it takes neither.
+  NSError* why = nil;
+  NSData* plist = [NSData dataWithContentsOfFile:[app stringByAppendingPathComponent:@"Info.plist"] options:0 error:&why];
+  NSDictionary* info = plist ? [NSPropertyListSerialization propertyListWithData:plist options:NSPropertyListImmutable
+                                                                         format:NULL error:&why] : nil;
+  if (![info isKindOfClass:NSDictionary.class])
+    return [NSString stringWithFormat:@"Its Info.plist cannot be read (%@).",
+                                      why.localizedDescription ?: @"it is not a dictionary"];
   NSString* bundleID = info[@"CFBundleIdentifier"], *exe = info[@"CFBundleExecutable"];
   if (![bundleID isKindOfClass:NSString.class] || ![exe isKindOfClass:NSString.class])
     return @"Its Info.plist has no bundle identifier or executable.";

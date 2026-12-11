@@ -17,8 +17,11 @@
 
 #include <atomic>
 #include <cerrno>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <string>
 #ifdef __aarch64__
 #include <arm_neon.h>
 #endif
@@ -30,6 +33,8 @@
 #include "log.h"
 
 namespace idroid::hostlink {
+
+static pid_t g_audio_owner = 0;  // the process that opened the speaker (audiomxd)
 int g_port = kDefaultPort;
 int g_refresh_hz = 60;
 namespace {
@@ -45,6 +50,19 @@ bool peer_is_self(int fd) {
   return getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &len) == 0 && peer.uid == getuid();
 }
 
+in_addr_t panel_bind_addr(const char** label) {
+  const char* env = getenv("IDROID_PANEL_BIND");
+  if (env && *env) {
+    in_addr a{};
+    if (inet_pton(AF_INET, env, &a) == 1) {
+      if (label) *label = env;
+      return a.s_addr;
+    }
+  }
+  if (label) *label = "127.0.0.1";
+  return htonl(INADDR_LOOPBACK);
+}
+
 int listen_tcp(const char* label, int port, int backlog, bool nonblock) {
   int flags = SOCK_STREAM | SOCK_CLOEXEC | (nonblock ? SOCK_NONBLOCK : 0);
   int ls = socket(AF_INET, flags, 0);
@@ -53,13 +71,14 @@ int listen_tcp(const char* label, int port, int backlog, bool nonblock) {
   sockaddr_in sa{};
   sa.sin_family = AF_INET;
   sa.sin_port = htons(static_cast<uint16_t>(port));
-  sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  const char* bind_label = "127.0.0.1";
+  sa.sin_addr.s_addr = panel_bind_addr(&bind_label);
   if (ls < 0 || bind(ls, reinterpret_cast<sockaddr*>(&sa), sizeof sa) != 0 || listen(ls, backlog) != 0) {
-    logf("ikernel: %s: cannot listen on 127.0.0.1:%d: errno %d", label, port, errno);
+    logf("ikernel: %s: cannot listen on %s:%d: errno %d", label, bind_label, port, errno);
     if (ls >= 0) close(ls);
     return -1;
   }
-  logf("ikernel: %s on 127.0.0.1:%d", label, port);
+  logf("ikernel: %s on %s:%d", label, bind_label, port);
   return ls;
 }
 
@@ -120,7 +139,7 @@ int listen_unix(const char* label, const char* path, int backlog, bool nonblock,
   return fd;
 }
 
-// A side link's private socket (the microphone's, the camera's, the haptics'): `name` beside
+// A side link's private socket (the microphone's, the camera's): `name` beside
 // the panel's socket, in the app's files (tiann/iDroid#144); empty when the panel has none.
 std::string side_socket(const char* name) {
   if (!g_panel_socket[0]) return {};
@@ -141,10 +160,12 @@ constexpr uint32_t kFrameMagic = 0x42464449;  // 'IDFB'
 constexpr uint32_t kPowerMagic = 0x57504449;  // 'IDPW'
 constexpr uint32_t kTouchMagic = 0x43544449;  // 'IDTC'
 constexpr uint32_t kKeyMagic = 0x594b4449;    // 'IDKY'
+constexpr uint32_t kWheelMagic = 0x52434449;  // 'IDCR'
 constexpr uint32_t kTimeMagic = 0x4d544449;   // 'IDTM'
 constexpr uint32_t kNoPicturesMagic = 0x504e4449;  // 'IDNP'
-constexpr uint32_t kAccelMagic = 0x43414449;       // 'IDAC'
-constexpr uint32_t kGyroMagic = 0x59474449;        // 'IDGY'
+constexpr uint32_t kSensorRateMagic = 0x52534449;  // 'IDSR'
+constexpr uint32_t kSensorMagic = 0x4e534449;      // 'IDSN'
+constexpr uint32_t kDeviceMotionMagic = 0x4d444449;  // 'IDDM'
 
 pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 pthread_cond_t g_cond = PTHREAD_COND_INITIALIZER;
@@ -153,6 +174,7 @@ uint32_t g_host_changes = 0;  // those of pictures the GPU's host shows itself (
 std::atomic<bool (*)(Picture*)> g_scanout_lock{nullptr};
 std::atomic<void (*)()> g_scanout_unlock{nullptr};
 bool g_power = true;
+uint32_t g_sensor_us[kSensors + 1] = {};  // by Sensor: how often iOS wants its samples, 0 none (under g_lock)
 // A client of the panel link: the app that shows the panel, a tool beside it (tools/panel.py).
 struct PanelClient {
   int fd;
@@ -160,7 +182,6 @@ struct PanelClient {
   bool host_shown = true;  // it takes the pictures the GPU's host shows itself too (under g_lock)
 };
 std::atomic<InputSink> g_sink{nullptr};
-std::atomic<MotionSink> g_motion_sink{nullptr};
 std::atomic<bool> g_started{false};
 
 bool write_all(int fd, const void* p, size_t n) {
@@ -171,6 +192,18 @@ bool write_all(int fd, const void* p, size_t n) {
     if (w <= 0) return false;
     b += w;
     n -= static_cast<size_t>(w);
+  }
+  return true;
+}
+
+bool read_all(int fd, void* p, size_t n) {
+  uint8_t* b = static_cast<uint8_t*>(p);
+  while (n) {
+    ssize_t r = recv(fd, b, n, 0);
+    if (r < 0 && errno == EINTR) continue;
+    if (r <= 0) return false;
+    b += r;
+    n -= static_cast<size_t>(r);
   }
   return true;
 }
@@ -204,17 +237,27 @@ void* touch_main(void* arg) {
     } else if (magic == kTimeMagic) {
       memcpy(&at, &w[0], 8);
       continue;
+    } else if (magic == kSensorMagic) {
+      in.kind = Input::kSensor;
+      in.a = w[0];
+      memcpy(&in.x, &w[1], 4);
+      memcpy(&in.y, &w[2], 4);
+      memcpy(&in.z, &w[3], 4);
+      in.time_ns = at;
+    } else if (magic == kDeviceMotionMagic) {
+      uint8_t rest[28];
+      if (!read_all(fd, rest, sizeof rest)) break;
+      in.kind = Input::kDeviceMotion;
+      memcpy(in.motion, w, 16);
+      memcpy(in.motion + 4, rest, 24);
+      in.time_ns = at;
     } else if (magic == kKeyMagic) {
       in.kind = Input::kKey;
       in.a = w[0] << 16 | (w[1] & 0xffff);
       in.b = w[2];
-    } else if (magic == kAccelMagic || magic == kGyroMagic) {
-      Motion m{magic == kAccelMagic ? Motion::kAccelerometer : Motion::kGyro, 0, 0, 0};
-      memcpy(&m.x, &w[0], 4);
-      memcpy(&m.y, &w[1], 4);
-      memcpy(&m.z, &w[2], 4);
-      if (MotionSink sink = g_motion_sink.load()) sink(m);
-      continue;
+    } else if (magic == kWheelMagic) {
+      in.kind = Input::kWheel;
+      memcpy(&in.y, &w[0], 4);
     } else if (magic == kNoPicturesMagic) {
       pthread_mutex_lock(&g_lock);
       client->host_shown = w[0] == 0;
@@ -326,21 +369,34 @@ void* serve_client(void* arg) {
   std::vector<uint8_t> out;
   uint64_t sent_hash = 0, scanned_at = 0;
   int sent_power = -1;
+  uint32_t sent_sensor_us[kSensors + 1] = {};  // a new client samples nothing
+  auto sensor_changed = [&]() {
+    for (int s = 1; s <= kSensors; ++s)
+      if (sent_sensor_us[s] != g_sensor_us[s]) return s;
+    return 0;
+  };
   while (true) {
     uint32_t hdr[4] = {};
     pthread_mutex_lock(&g_lock);
-    while (!client.gone && g_changes == seen && sent_power == g_power) pthread_cond_wait(&g_cond, &g_lock);
+    while (!client.gone && g_changes == seen && sent_power == g_power && !sensor_changed())
+      pthread_cond_wait(&g_cond, &g_lock);
     bool gone = client.gone;
     bool power_changed = !gone && sent_power != g_power;
+    const int sensor = gone || power_changed ? 0 : sensor_changed();
     if (power_changed) {
       sent_power = g_power;
       hdr[0] = kPowerMagic;
       hdr[1] = g_power;
       hdr[2] = static_cast<uint32_t>(g_refresh_hz);
+    } else if (sensor) {
+      sent_sensor_us[sensor] = g_sensor_us[sensor];
+      hdr[0] = kSensorRateMagic;
+      hdr[1] = static_cast<uint32_t>(sensor);
+      hdr[2] = g_sensor_us[sensor];
     }
     pthread_mutex_unlock(&g_lock);
     if (gone) break;
-    if (power_changed) {
+    if (power_changed || sensor) {
       if (!write_all(fd, hdr, sizeof hdr)) break;
       continue;
     }
@@ -371,6 +427,7 @@ void* serve_client(void* arg) {
   close(fd);
   return nullptr;
 }
+
 
 // The listeners, for fork: a child does not serve the panel or the speaker and must not keep
 // their ports. A copy left in a process after the one that served them ended answers a
@@ -964,72 +1021,10 @@ void* camera_main(void* arg) {
   return nullptr;
 }
 
-// ---- the vibrator ----
-
-// The guest's records from `in` to the socket's client, as they come. Ends when the guest has
-// closed the device.
-void* haptic_main(void* arg) {
-  const int in = static_cast<int>(reinterpret_cast<intptr_t>(arg));
-  bool ls_unix = false;
-  int ls = listen_side("haptic link", "haptic.sock", g_port + 4, &ls_unix);
-  track_listener(ls);
-  int client = -1;
-  uint64_t records = 0;
-  while (true) {
-    pollfd fds[3] = {{in, POLLIN, 0}, {ls, POLLIN, 0}, {client, POLLIN, 0}};
-    if (poll(fds, 3, -1) < 0) {
-      if (errno == EINTR) continue;
-      break;
-    }
-    if (fds[1].revents & POLLIN) {
-      int fd = accept4(ls, nullptr, nullptr, SOCK_CLOEXEC);
-      if (fd >= 0 && ls_unix && !peer_is_self(fd)) {  // another app's connection
-        close(fd);
-        fd = -1;
-      }
-      if (fd >= 0) {  // the newcomer is the client
-        if (client >= 0) close(client);
-        int one = 1;
-        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
-        client = fd;
-        continue;  // its fds[2] is not this client's
-      }
-    }
-    if (client >= 0 && (fds[2].revents & (POLLIN | POLLHUP | POLLERR))) {
-      uint8_t junk[64];
-      ssize_t r = recv(client, junk, sizeof junk, MSG_DONTWAIT);  // it says nothing; this is its end
-      if (r == 0 || (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
-        close(client);
-        client = -1;
-      }
-    }
-    if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
-      uint32_t rec[4];
-      ssize_t r = recv(in, rec, sizeof rec, MSG_DONTWAIT);
-      if (r == 0) break;  // closed by the guest
-      if (r < 0) {
-        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) continue;
-        break;
-      }
-      if (r != sizeof rec || rec[0] != kHapticMagic) continue;
-      if (records++ == 0) logf("ikernel: haptic: first record (%u ms, strength %u)%s", rec[1], rec[2],
-                               client < 0 ? " (no client yet)" : "");
-      if (client >= 0 && send(client, rec, sizeof rec, MSG_NOSIGNAL | MSG_DONTWAIT) < 0 &&
-          errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
-        close(client);
-        client = -1;
-      }
-    }
-  }
-  if (client >= 0) close(client);
-  close_listener(ls);
-  close(in);
-  return nullptr;
-}
-
 }  // namespace
 
 int audio_open(bool cloexec) {
+  g_audio_owner = getpid();  // the speaker's server: it, and no other, reports the volume
   // Records, so that a write is taken whole or not at all.
   int pair[2];
   if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair) != 0) return -1;
@@ -1100,20 +1095,216 @@ int camera_open(bool cloexec) {
   return pair[1];
 }
 
-int haptic_open(bool cloexec) {
+// ---- the speaker's volume ----
+
+const char* g_volume_socket = nullptr;  // beside the root: the app connects there
+
+std::mutex g_volume_fds_lock;
+int g_volume_listener = -1;     // the link's listener, closed in forked children
+bool g_volume_opening = false;  // the check and the bind are apart
+
+void volume_before_fork() { g_volume_fds_lock.lock(); }
+
+void volume_after_fork(bool child) {
+  if (child && g_volume_listener >= 0) {
+    close(g_volume_listener);
+    g_volume_listener = -1;
+  }
+  g_volume_fds_lock.unlock();
+}
+
+// The guest's records, to the app that plays the sound: nothing comes back.
+void* volume_main(void* arg) {
+  const int in = static_cast<int>(reinterpret_cast<intptr_t>(arg));
+  int ls = -1;
+  if (g_volume_socket) {
+    ls = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (ls >= 0) {
+      std::lock_guard<std::mutex> hold(g_volume_fds_lock);
+      g_volume_listener = ls;
+    }
+    sockaddr_un sa{};
+    sa.sun_family = AF_UNIX;
+    snprintf(sa.sun_path, sizeof sa.sun_path, "%s", g_volume_socket);
+    // A socket an earlier boot left is replaced only if nothing answers at it.
+    auto bind_here = [&]() {
+      if (bind(ls, reinterpret_cast<sockaddr*>(&sa), sizeof sa) == 0) return listen(ls, 1) == 0;
+      if (errno != EADDRINUSE) return false;
+      // One process at a time: the check and the unlink would race otherwise.
+      std::string lock_path = std::string(g_volume_socket) + ".lock";
+      int lf = open(lock_path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+      if (lf >= 0) flock(lf, LOCK_EX);
+      bool taken = bind(ls, reinterpret_cast<sockaddr*>(&sa), sizeof sa) == 0;
+      if (!taken && errno == EADDRINUSE) {
+        struct stat st{};
+        if (lstat(g_volume_socket, &st) == 0 && S_ISSOCK(st.st_mode)) {
+          int probe = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+          bool alive = probe >= 0 && connect(probe, reinterpret_cast<sockaddr*>(&sa), sizeof sa) == 0;
+          if (probe >= 0) close(probe);
+          if (!alive) {  // a leftover, not a listener that serves the app
+            unlink(g_volume_socket);
+            taken = bind(ls, reinterpret_cast<sockaddr*>(&sa), sizeof sa) == 0;
+          }
+        }
+      }
+      if (taken) taken = listen(ls, 1) == 0;  // under the lock: another process waits for it
+      if (lf >= 0) {
+        flock(lf, LOCK_UN);
+        close(lf);
+      }
+      return taken;
+    };
+    if (ls < 0 || !bind_here()) {
+      logf("ikernel: volume link: cannot listen on %s: errno %d", g_volume_socket, errno);
+      std::lock_guard<std::mutex> hold(g_volume_fds_lock);
+      if (g_volume_listener == ls) g_volume_listener = -1;
+      if (ls >= 0) close(ls);
+      ls = -1;
+    } else {
+      std::lock_guard<std::mutex> hold(g_volume_fds_lock);
+      g_volume_opening = false;
+      logf("ikernel: volume link on %s", g_volume_socket);
+    }
+  }
+  if (ls < 0) {
+    std::lock_guard<std::mutex> hold(g_volume_fds_lock);
+    g_volume_opening = false;  // no socket at all: the name is free again
+  }
+  int client = -1;
+  int polled_client = -1;
+  uint8_t record[8];
+  uint8_t last[8];  // the guest's latest, for a client that comes
+  bool have_last = false;
+  uint8_t pending[8];  // what the app's socket could not take yet
+  bool have_pending = false;
+  uint8_t inrec[8];    // from the app, kept while it is partial
+  int have_in = 0;
+  while (true) {
+    polled_client = client;
+    pollfd fds[3] = {{in, POLLIN, 0}, {ls, POLLIN, 0},
+                     {client, static_cast<short>(POLLIN | POLLHUP | POLLERR | (have_pending ? POLLOUT : 0)), 0}};
+    if (poll(fds, 3, -1) < 0) {
+      if (errno == EINTR) continue;
+      break;
+    }
+    if (ls >= 0 && (fds[1].revents & POLLIN)) {
+      int fd = accept4(ls, nullptr, nullptr, SOCK_CLOEXEC);
+      if (fd >= 0) {
+        ucred peer{};
+        socklen_t len = sizeof peer;
+        // The app's user and no other: the socket is in the app's own directory.
+        if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &len) != 0 || peer.uid != getuid()) {
+          close(fd);
+        } else {
+          if (client >= 0) close(client);
+          client = fd;
+          have_pending = false;  // what the last client could not take is not this one's
+          have_in = 0;
+          fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+          // What iOS has now: a link that comes back must not wait for a change.
+          if (have_last) send(client, last, sizeof last, MSG_DONTWAIT | MSG_NOSIGNAL);
+        }
+      }
+    }
+    if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
+      ssize_t n = read(in, record, sizeof record);
+      if (n == 0) break;  // the driver closed the device: nothing left to relay
+      if (n < 0 && errno != EAGAIN && errno != EINTR) continue;
+      if (n == static_cast<ssize_t>(sizeof record)) {
+        uint32_t magic;
+        memcpy(&magic, record, 4);
+        if (magic == kVolumeMagic) {
+          memcpy(last, record, sizeof last);
+          have_last = true;
+        }
+        // Never wait on the app: a record it cannot take now is the app's to miss, not the
+        // driver's to stall on.
+        if (magic == kVolumeMagic) {
+          if (send(client, record, sizeof record, MSG_DONTWAIT | MSG_NOSIGNAL) < 0) {
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+              memcpy(pending, record, sizeof pending);  // sent when the socket takes it
+              have_pending = true;
+            } else {
+              close(client);
+              client = -1;
+            }
+          } else {
+            have_pending = false;  // this one is newer than what waited
+          }
+        }
+      }
+    }
+    if (client >= 0 && client == polled_client && (fds[2].revents & POLLIN)) {
+      ssize_t n = recv(client, inrec + have_in, sizeof inrec - have_in, MSG_DONTWAIT);
+      if (n > 0) {
+        have_in += static_cast<int>(n);
+        if (have_in == static_cast<int>(sizeof inrec)) {
+          uint32_t magic;
+          memcpy(&magic, inrec, 4);
+          // A volume the phone set goes to the guest, which applies it to iOS's own.
+          if (magic == kVolumeMagic) send(in, inrec, sizeof inrec, MSG_DONTWAIT | MSG_NOSIGNAL);
+          have_in = 0;
+        }
+      } else if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
+        close(client);
+        client = -1;
+        have_in = 0;
+      }
+    }
+    if (client >= 0 && client == polled_client && have_pending && (fds[2].revents & POLLOUT)) {
+      if (send(client, pending, sizeof pending, MSG_DONTWAIT | MSG_NOSIGNAL) >= 0) have_pending = false;
+    }
+    if (client >= 0 && client == polled_client && (fds[2].revents & (POLLHUP | POLLERR))) {
+      close(client);  // the client the poll looked at, not one taken since
+      client = -1;
+    }
+  }
+  if (client >= 0) close(client);
+  {
+    std::lock_guard<std::mutex> hold(g_volume_fds_lock);
+    if (g_volume_listener == ls) g_volume_listener = -1;
+    if (ls >= 0) close(ls);
+  }
+  close(in);
+  return nullptr;
+}
+
+int volume_open(bool cloexec) {
+  // The volume is the speaker's, and only the process that serves the speaker reports it: an
+  // identity by what a process holds, not by a path a guest could put a file at.
+  if (g_audio_owner == 0 || getpid() != g_audio_owner) {
+    errno = EPERM;
+    return -1;
+  }
+  {
+    std::lock_guard<std::mutex> hold(g_volume_fds_lock);
+    if (g_volume_listener >= 0 || g_volume_opening) {  // a second open would take the socket
+      errno = EBUSY;
+      return -1;
+    }
+    g_volume_opening = true;
+  }
   int pair[2];
-  if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair) != 0) return -1;
+  if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair) != 0) {
+    std::lock_guard<std::mutex> hold(g_volume_fds_lock);
+    g_volume_opening = false;
+    return -1;
+  }
   fcntl(pair[1], F_SETFL, fcntl(pair[1], F_GETFL) | O_NONBLOCK);
   if (!cloexec) fcntl(pair[1], F_SETFD, 0);
   pthread_t t;
   pthread_attr_t attr;
   pthread_attr_init(&attr);
   pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-  int e = create_host_thread(&t, &attr, haptic_main, reinterpret_cast<void*>(static_cast<intptr_t>(pair[0])));
+  int e = create_host_thread(&t, &attr, volume_main, reinterpret_cast<void*>(static_cast<intptr_t>(pair[0])));
   pthread_attr_destroy(&attr);
   if (e != 0) {
     close(pair[0]);
     close(pair[1]);
+    {
+      std::lock_guard<std::mutex> hold(g_volume_fds_lock);
+      g_volume_opening = false;
+    }
     errno = e;
     return -1;
   }
@@ -1268,11 +1459,17 @@ void wifi_after_fork(bool child) {
 }
 
 void set_input_sink(InputSink sink) { g_sink.store(sink); }
-void set_motion_sink(MotionSink sink) { g_motion_sink.store(sink); }
 
 void power(bool on) {
   pthread_mutex_lock(&g_lock);
   g_power = on;
+  pthread_cond_broadcast(&g_cond);
+  pthread_mutex_unlock(&g_lock);
+}
+
+void sensor_interval(Sensor sensor, uint32_t us) {
+  pthread_mutex_lock(&g_lock);
+  g_sensor_us[sensor] = us;
   pthread_cond_broadcast(&g_cond);
   pthread_mutex_unlock(&g_lock);
 }

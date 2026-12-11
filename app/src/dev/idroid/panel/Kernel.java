@@ -23,6 +23,7 @@ import java.nio.ByteOrder;
  */
 final class Kernel {
     private static final String TAG = "iDroid";
+    private static final long PANEL_GONE_MS = 5000;  // for a killed system's panel link to close
     private static Process process;  // the first ikernel process (launchd), if this app process started it
     // This system's first boot (a new Data volume) is drawn on the CPU: on the GPU it stops at
     // the Apple logo (seen on the Adreno 750: backboardd draws three frames, then nothing),
@@ -30,13 +31,16 @@ final class Kernel {
     // the GPU once its Home Screen is up.
     private static boolean firstBootOnCpu;
     private static boolean gpu;  // this boot draws with the GPU's host (Gpu), not on the CPU
+    private static volatile int generation;  // one more for each boot, to tell a watcher its boot is gone
+    private static final Object bootLock = new Object();  // a boot beginning and a watcher reporting do not cross
 
     enum State { NO_FIRMWARE, RUNNING, FAILED }
 
     private Kernel() { }
 
+    /** The directory of the device the app is now (Device): files/ for the phone. */
     static File home(Context c) {
-        return c.getFilesDir();
+        return Device.current(c).home(c);
     }
 
     /** Does the boot under way draw with the GPU's host, rather than on the CPU? */
@@ -54,7 +58,10 @@ final class Kernel {
         if (!hasFirmware(c)) return State.NO_FIRMWARE;
         if (process != null && process.isAlive()) return State.RUNNING;
         if (panelAnswers(c)) return State.RUNNING;
-        killAll();  // what is left of a boot that no longer serves the panel
+        synchronized (bootLock) {
+            killAll();  // what is left of a boot that no longer serves the panel
+            ++generation;  // a watcher of the last boot's end belongs to that one, not this
+        }
         File home = home(c);
         HomeReady.forget(c);  // the new system says again when its Home Screen is up
         String ikernel = c.getApplicationInfo().nativeLibraryDir + "/libikernel.so";
@@ -74,13 +81,14 @@ final class Kernel {
         cmd.add(WifiLink.socketPath(c).getPath());
         GuestFiles.install(c, new File(home, "root"));  // the speaker's driver, the app installer, an 8-bit framebuffer
         Locales.apply(c, new File(home, "root"));  // Android's time zone, languages, clock format
+        boolean phone = Device.current(c) == Device.PHONE;
         firstBootOnCpu = Setup.firstBoot(c) && Gpu.wanted(c, home);
         if (firstBootOnCpu) Log.i(TAG, "first boot of this Data volume: on the CPU, then again on the GPU");
         java.util.List<String> hardware = firstBootOnCpu ? java.util.Collections.<String>emptyList()
                 : Gpu.start(c, home);  // hardware rendering, where the GPU's host starts
         gpu = !hardware.isEmpty();
         cmd.addAll(hardware);
-        if (hardware.isEmpty()) {
+        if (phone && hardware.isEmpty()) {
             // Drawn on the CPU, going Home from an app can abort backboardd ("found !=
             // slist->end ()", push_surface, ogl-context.cpp, under
             // CA::OGL::AsynchronousNode::retain_surface), and SpringBoard starts again. It
@@ -98,7 +106,7 @@ final class Kernel {
             if (at >= 0) args.subList(at, Math.min(at + 2, args.size())).clear();
         }
         cmd.addAll(args);
-        // The motion sensors and the orientation sensor, off by word in files/guest-off (Motion).
+        // The motion sensors and the orientation sensor (tiann/iDroid#205), off by word in files/guest-off.
         File root = new File(home, "root");
         // iOS's background work at Android's background niceness (threads.h), off by word "qos".
         if (GuestFiles.isOff(root, "qos")) cmd.add("--no-qos-nice");
@@ -136,6 +144,76 @@ final class Kernel {
         killAll();
         process = null;
         return boot(c);
+    }
+
+    /**
+     * Whether the system now running is the one this app process started: boot did not find
+     * one already (another app process's, which outlives this one's watching).
+     */
+    static boolean started() {
+        return process != null;
+    }
+
+    /** The boot this is: a watcher reports only while its own is still the latest. */
+    static int generation() {
+        return generation;
+    }
+
+    /** Reports on a boot that ended, unless a later one has begun meanwhile. */
+    static void report(int boot, Runnable report) {
+        synchronized (bootLock) {  // a boot cannot begin between the check and the report
+            if (boot == generation) report.run();
+        }
+    }
+
+    /**
+     * Whether the system this app process started has ended: its first process, the one that
+     * runs launchd. False while it runs, and when this process did not start it (a system
+     * booted earlier, by another app process, still runs: boot found its panel).
+     */
+    static boolean ended() {
+        Process p = process;  // one read: a device switch clears the field meanwhile
+        return p != null && !p.isAlive();
+    }
+
+    /**
+     * The last word the log has on why a boot ended: the guest process that trapped or was
+     * signalled (ikernel writes "guest breakpoint", or launchd "exits, status"), a panic, an
+     * abort. Null when the end of the log says nothing of the kind. Only the end: a boot that
+     * fails writes the reason last, and the log of a long run is large (64 KiB read).
+     */
+    static String why(Context c) {
+        File log = new File(home(c), "ikernel.log");
+        final int tail = 64 * 1024;
+        try (java.io.RandomAccessFile f = new java.io.RandomAccessFile(log, "r")) {
+            long from = Math.max(0, f.length() - tail);
+            f.seek(from);
+            byte[] b = new byte[(int) (f.length() - from)];
+            f.readFully(b);
+            String[] lines = new String(b, java.nio.charset.StandardCharsets.UTF_8).split("\n");
+            String recent = null;
+            for (int i = lines.length - 1; i >= 0; i--) {
+                String line = lines[i].trim();
+                if (line.isEmpty()) continue;
+                if (!(line.contains("guest breakpoint") || line.contains("exits, status")
+                        || line.contains("panic") || line.contains("abort")))
+                    continue;
+                // The system's own end is launchd's: a daemon that aborted and was started again
+                // before it says nothing of why this boot stopped.
+                if (line.contains("launchd") || line.contains("pid 1 "))
+                    return shorten(line);
+                if (recent == null) recent = line;
+            }
+            // Nothing of launchd's: the last failure in the log, and said to be just that.
+            return recent == null ? null : shorten("last log: " + recent);
+        } catch (IOException e) {
+            Log.w(TAG, "cannot read the end of " + log, e);
+        }
+        return null;
+    }
+
+    private static String shorten(String line) {
+        return line.length() > 200 ? line.substring(0, 200) : line;
     }
 
     /**
@@ -224,6 +302,23 @@ final class Kernel {
         t.start();
     }
 
+    /**
+     * Makes the app another device: the one that runs is powered off and the choice is kept,
+     * both under boot's lock, so a boot asked for meanwhile (an activity that came back while
+     * the switch ran) waits and then starts the new device, never the old one again, and
+     * never takes the old one's last moments for the new one running.
+     */
+    static synchronized void switchTo(Context c, Device d) {
+        killAll();
+        process = null;
+        // The processes are ending, not ended: until the old system's panel link is gone a
+        // boot would take it for a running system of the new device and start nothing.
+        long deadline = android.os.SystemClock.uptimeMillis() + PANEL_GONE_MS;
+        while (panelAnswers(c) && android.os.SystemClock.uptimeMillis() < deadline)
+            android.os.SystemClock.sleep(50);
+        Device.select(c, d);
+    }
+
     /** Powers the phone off: ends every guest process. */
     static synchronized void shutdown() {
         killAll();
@@ -279,9 +374,12 @@ final class Kernel {
      * ended in HOST_EXIT_MS is killed. Not on the main thread: boot's callers run it on their own.
      */
     private static void killAll() {
+        long began = android.os.SystemClock.uptimeMillis();
         File[] entries = new File("/proc").listFiles();
         if (entries == null) return;
         int self = android.os.Process.myPid();
+        int uid = android.os.Process.myUid();
+        int mine = 0;
         java.util.List<Integer> hosts = new java.util.ArrayList<>();
         for (File e : entries) {
             int pid;
@@ -291,6 +389,17 @@ final class Kernel {
                 continue;
             }
             if (pid == self) continue;
+            // A phone's /proc holds a thousand entries and most are other apps' processes: their
+            // exe cannot be read (EACCES), so a readlink at each is a refused permission check,
+            // and on a phone that is most of what this scan costs (AGENTS.md: seconds). The
+            // owner of the directory is the process's uid: one stat, which never looks at the
+            // exe, tells whose it is, and only this app's - ikernel's, the GPU host's - go on.
+            try {
+                if (Os.stat(e.getPath()).st_uid != uid) continue;
+            } catch (ErrnoException x) {
+                continue;
+            }
+            ++mine;
             try {
                 String exe = Os.readlink("/proc/" + pid + "/exe");
                 if (exe.endsWith("/libikernel.so")) {
@@ -305,6 +414,12 @@ final class Kernel {
                 // not ours, or gone
             }
         }
+        // What the scan cost, for a bug report: a phone's /proc is a thousand entries and this
+        // used to readlink at nearly every one (AGENTS.md: seconds), so the number says whether
+        // the uid check is doing what it is there for. Before the wait below, which is the GPU
+        // host's time, not the scan's.
+        Log.i(TAG, "killAll: " + entries.length + " entries, " + mine + " ours, "
+                + (android.os.SystemClock.uptimeMillis() - began) + " ms");
         for (int pid : hosts) {
             try {
                 Os.kill(pid, android.system.OsConstants.SIGTERM);

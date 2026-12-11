@@ -11,16 +11,32 @@
 //     bytes of RGBA (sent when the picture is not the one sent last);
 //   the panel's power: u32 'IDPW', u32 on, u32 refresh rate, u32 0 (off: the screen is dark
 //     whatever the last frame was; the rate, in Hz, is how often iOS draws at most, which
-//     is what the client's screen should refresh at: 0 from a server that does not say).
-// Client to server, 20 bytes each:
+//     is what the client's screen should refresh at: 0 from a server that does not say);
+//   a motion sensor's rate: u32 'IDSR', u32 sensor (1 accelerometer, 2 gyro, 3 magnetometer,
+//     4 device motion, 5 orientation), u32 microseconds between the samples iOS wants of it,
+//     0: none (sensor off), u32 0. Sent when it changes and, for the sensors that are on, to
+//     a client that connects.
+// Client to server, 20 bytes each but 'IDDM':
 //   a touch change: u32 'IDTC', u32 finger, u32 phase (0 down, 1 move, 2 up, 3 cancel), f32 x,
 //     f32 y (0..1 across the panel, origin top left);
-//   when the touch changes that follow happened: u32 'IDTM', u64 nanoseconds of the
-//     host's monotonic clock (CLOCK_MONOTONIC, which Android's input events are stamped
-//     with), u64 0. A screen gives a frame's samples all at once: without their times iOS
-//     sees them bunched, and a finger's speed is taken from the times. 0, and a client
-//     that never says: each happened when it arrived;
+//   when the touch changes and sensor samples that follow happened: u32 'IDTM', u64
+//     nanoseconds of the host's monotonic clock (CLOCK_MONOTONIC, which Android's input
+//     events are stamped with), u64 0. A screen gives a frame's samples all at once:
+//     without their times iOS sees them bunched, and a finger's speed is taken from the
+//     times. 0, and a client that never says: each happened when it arrived;
 //   a button change: u32 'IDKY', u32 HID usage page, u32 usage, u32 down, u32 0;
+//   a wheel's turn: u32 'IDCR', f32 how far (a watch's Digital Crown: positive scrolls
+//     down, in the units of a scroll event, about a point each), then zeros;
+//   a motion sensor's sample: u32 'IDSN', u32 sensor (as 'IDSR'), f32 x, f32 y, f32 z, in
+//     iOS's terms: the device's axes (x to the right, y to the top of the screen, z out of
+//     it), and g (the phone lying face up reads z -1), radians a second (counterclockwise
+//     about the axis seen from its end), microtesla. Orientation: x is which way up the phone
+//     is held, as UIDeviceOrientation numbers it (1 portrait, 2 upside down, 3 landscape with
+//     the top to the left, 4 to the right, 5 face up, 6 face down), sent when it changes;
+//   a device motion sample, 48 bytes: u32 'IDDM', f32 attitude (a quaternion x, y, z, w, from
+//     a reference frame with z vertical to the device's axes), f32 rotation rate x, y, z
+//     (radians a second, without the gyro's bias), f32 user acceleration x, y, z (g, without
+//     gravity, as the accelerometer's), u32 0;
 //   which pictures it takes: u32 'IDNP', u32 1, then zeros: none that the GPU's host shows
 //     itself (the display link, kernel/display_link.h), which the app that shows those has
 //     no use for. With u32 0, every picture again.
@@ -73,12 +89,8 @@
 // 'IDCD', u32 why (1: no permission, 2: no such camera), 16 bytes of 0. The guest reads it as
 // a 24-byte record, as it reads a frame's header.
 //
-// The vibrator ends at a fifth socket, on the port after the camera's. The audio driver in
-// the guest (guest/audio) opens /dev/idroid-haptic and writes 16-byte records to it, u32
-// 'IDHP', u32 milliseconds, u32 strength (1..255; 0: stop), u32 0, as what the audio server
-// plays to the haptic actuator comes and goes. The socket's client gets each record as it is
-// (one that the client's socket has no room for is lost: a late buzz is worse than none). The
-// process that opens the device (audiomxd) serves the socket.
+// The vibrator: the guest's /dev/idroid-haptic records go straight to the app's
+// haptic.sock (bsd.cpp open_haptic, tiann/iDroid#448).
 // The battery's fuel gauge uses a Unix socket in the Android app's private directory.
 // The host's battery (Android's BatteryManager) is the phone's. The client writes one 40-byte
 // record whenever it changes: u32 'IDBT', then i32 each: percent, BatteryManager status,
@@ -99,29 +111,23 @@ extern int g_refresh_hz;  // --refresh: the panel's refresh rate
 // Optional Unix domain socket paths (--panel-socket, --audio-socket).
 bool set_panel_socket(const char* path);
 bool set_audio_socket(const char* path);
+// The motion sensors, by their number in 'IDSR' and 'IDSN'.
+enum Sensor : int { kAccelerometer = 1, kGyro = 2, kMagnetometer = 3, kDeviceMotion = 4, kOrientation = 5 };
+inline constexpr int kSensors = 5;
 
 struct Input {
-  enum Kind : uint32_t { kTouch, kKey, kDisconnected } kind;
+  enum Kind : uint32_t { kTouch, kKey, kDisconnected, kWheel, kSensor, kDeviceMotion } kind;
   int source;  // panel connection that owns the contact until lift or disconnect
-  uint32_t a, b;  // touch: finger, phase; key: usage page << 16 | usage, down
-  float x, y;     // touch
-  uint64_t time_ns;  // touch: when, on the host's monotonic clock (0: now)
+  uint32_t a, b;  // touch: finger, phase; key: usage page << 16 | usage, down; sensor: Sensor
+  float x, y, z;  // touch: x, y; wheel: y, how far; sensor: x, y, z
+  float motion[10];  // device motion: attitude x, y, z, w, rotation rate, user acceleration
+  uint64_t time_ns;  // touch, sensor, device motion: when, on the host's monotonic clock (0: now)
 };
 using InputSink = void (*)(const Input&);
 
-// A sample of the device's motion sensors, as the client sends it (kernel/iokit.cpp keeps the
-// last of each for every process's motion services).
-struct Motion {
-  enum Kind : uint32_t { kAccelerometer, kGyro } kind;
-  float x, y, z;  // g, or radians a second
-};
-using MotionSink = void (*)(const Motion&);
-
-// Starts serving (once per process). Input goes to the sink, on the link's thread; so do
-// motion samples.
+// Starts serving (once per process). Input goes to the sink, on the link's thread.
 void start();
 void set_input_sink(InputSink sink);
-void set_motion_sink(MotionSink sink);
 
 // Serves the battery link from the first process, which lives as long as the system: the
 // gauge has its first reading before the processes that read it start. Readings go to
@@ -142,6 +148,9 @@ void wifi_after_fork(bool child);
 
 // The panel is switched on or off (it starts on).
 void power(bool on);
+
+// How often iOS wants a motion sensor's samples (microseconds between them, 0: none).
+void sensor_interval(Sensor sensor, uint32_t us);
 
 // The picture: what the framebuffer shows now, BGRA8 or RGBA16F rows. The link
 // reads it between lock and unlock (lock: false if there is none), when it is told the
@@ -180,10 +189,14 @@ inline constexpr uint32_t kCameraChunk = 32768;
 inline constexpr uint32_t kCameraMaxSide = 4096;
 int camera_open(bool cloexec);
 
-// Opens the vibrator (kHapticDevice in devfs): the records to write. Writes never wait. -1
-// with errno on failure.
-inline constexpr char kHapticDevice[] = "/dev/idroid-haptic";
-inline constexpr uint32_t kHapticMagic = 0x50484449;  // 'IDHP'
-int haptic_open(bool cloexec);
+// The speaker's volume, from the driver in the guest to the app that plays its sound:
+// /dev/idroid-volume, 8-byte records, u32 'IDVL' and f32 (0..1), one when iOS's volume
+// changes. The app reads them from a socket beside the root (g_volume_socket).
+inline constexpr char kVolumeDevice[] = "/dev/idroid-volume";
+inline constexpr uint32_t kVolumeMagic = 0x4C564449;  // 'IDVL'
+extern const char* g_volume_socket;
+int volume_open(bool cloexec);
+void volume_before_fork();
+void volume_after_fork(bool child);
 
 }  // namespace idroid::hostlink

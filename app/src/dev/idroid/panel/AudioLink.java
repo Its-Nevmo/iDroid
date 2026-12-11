@@ -43,16 +43,18 @@ final class AudioLink {
 
     void stop() {
         LocalSocket s;
+        Thread t;
         synchronized (this) {
             running = false;
             s = socket;
+            t = thread;
         }
         if (s != null) {
             try { s.shutdownInput(); } catch (IOException ignored) { }
             try { s.shutdownOutput(); } catch (IOException ignored) { }
             try { s.close(); } catch (IOException ignored) { }
         }
-        thread.interrupt();
+        if (t != null) t.interrupt();
     }
 
     private void run() {

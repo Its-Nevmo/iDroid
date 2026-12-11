@@ -397,14 +397,6 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
         return kIOReturnUnsupported;
       }
       Props p = *props;
-      // WebKit's opaque w30r tiles stay blank on the Metal bridge. QuartzCore
-      // copies these wide-color tiles as half-floats, so BGRA8 is too small.
-      if (p.pixel_format == 0x77333072 && gpu::present() && strstr(g_exe_path, "/com.apple.WebKit.GPU")) {
-        p.pixel_format = 0x52476841;
-        p.bytes_per_element = 8;
-        p.bytes_per_row = 0;
-        p.alloc_size = 0;
-      }
       if (!layout(p)) {
         create_failed("no layout", p, kIOReturnBadArgument);
         return kIOReturnBadArgument;
