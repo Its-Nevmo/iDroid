@@ -382,15 +382,10 @@ func pruneLaunchdCache(root string) error {
 	if err != nil {
 		return fmt.Errorf("marshal launchd.plist: %w", err)
 	}
-	tmp := cachePath + ".tmp"
-	if err := os.WriteFile(tmp, out, 0o644); err != nil {
+	if err := writeFileAtomic(cachePath, out); err != nil {
 		return fmt.Errorf("write launchd.plist: %w", err)
 	}
-	if err := os.Rename(tmp, cachePath); err != nil {
-		os.Remove(tmp)
-		return fmt.Errorf("replace launchd.plist: %w", err)
-	}
-	return os.WriteFile(stampPath, []byte(launchdPruneVersion), 0o644)
+	return writeFileAtomic(stampPath, []byte(launchdPruneVersion))
 }
 
 func pruneLaunchdDoc(doc map[string]any) {
@@ -468,13 +463,8 @@ func ensureOwnJobs(root string) error {
 	if err != nil {
 		return fmt.Errorf("marshal launchd.plist: %w", err)
 	}
-	tmp := cachePath + ".tmp"
-	if err := os.WriteFile(tmp, out, 0o644); err != nil {
+	if err := writeFileAtomic(cachePath, out); err != nil {
 		return fmt.Errorf("write launchd.plist: %w", err)
-	}
-	if err := os.Rename(tmp, cachePath); err != nil {
-		os.Remove(tmp)
-		return fmt.Errorf("replace launchd.plist: %w", err)
 	}
 	return nil
 }

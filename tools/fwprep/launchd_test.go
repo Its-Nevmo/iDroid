@@ -204,3 +204,43 @@ func repruneOldRoot(t *testing.T, stamp string) {
 		t.Errorf("stamp = %q", b)
 	}
 }
+
+// disableDaemons writes via temp+rename, so a failing update leaves existing overrides intact.
+func TestDisableDaemonsPreservesExistingOnFailure(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory write permissions")
+	}
+	db := filepath.Join(t.TempDir(), "com.apple.xpc.launchd")
+	if err := os.MkdirAll(db, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(db, "disabled.plist")
+	if err := writePlist(path, map[string]any{
+		"com.apple.chronod": true,
+		"com.example.kept":  true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(db, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(db, 0o755)
+
+	if err := disableDaemons(db); err == nil {
+		t.Fatal("expected error writing into read-only directory")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(before) {
+		t.Errorf("disabled.plist was modified on failed write")
+	}
+	if _, err := os.Stat(filepath.Join(db, "disabled.migrated")); !os.IsNotExist(err) {
+		t.Errorf("disabled.migrated created despite failed write: %v", err)
+	}
+}
