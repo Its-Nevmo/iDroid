@@ -57,15 +57,6 @@ void kobject_destroy(uint32_t name);
 // The kernel object behind a name (kNone if it is not one).
 mig::Kobj kobject_of(uint32_t name, uint64_t* data = nullptr);
 
-// Mach eventlinks. Each endpoint waits on its own count and signals the other endpoint.
-void eventlink_create(uint32_t names[2]);
-int eventlink_destroy(uint32_t name);
-int eventlink_associate(uint32_t name, uint32_t thread, uint32_t option);
-int eventlink_disassociate(uint32_t name);
-uint64_t eventlink_signal(uint32_t name);
-uint64_t eventlink_wait(uint32_t name, uint32_t thread, uint64_t count, uint64_t deadline,
-                        uint32_t clock, uint32_t option, bool signal_peer);
-
 // mach_msg return codes.
 enum : uint32_t {
   MACH_MSG_SUCCESS = 0,

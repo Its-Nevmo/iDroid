@@ -27,7 +27,6 @@
 #include "bsd_fd.h"
 #include "commpage.h"
 #include "hostlink.h"
-#include "ipc.h"
 #include "iokit.h"
 #include "darwin.h"
 #include "loader.h"
@@ -1391,12 +1390,6 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     case B_getegid: return Sys::ok(proc::cred().egid);
     case B_issetugid: return Sys::ok(0);
     case B_thread_selfid: return Sys::ok(static_cast<uint64_t>(gettid()));
-    case B_mach_eventlink_signal: return Sys::ok(ipc::eventlink_signal(a[0]));
-    case B_mach_eventlink_wait_until: case B_mach_eventlink_signal_wait_until: {
-      bool signal_peer = n == B_mach_eventlink_signal_wait_until;
-      const uint64_t* timing = a + (signal_peer ? 3 : 2);
-      return Sys::ok(ipc::eventlink_wait(a[0], c.th->thread_port, a[1], timing[0], timing[1], timing[2], signal_peer));
-    }
     case B_getentropy: return getrandom(gp<void>(a[0]), a[1], 0) < 0 ? Sys::fail(d::EIO_) : Sys::ok();
     case B_gettimeofday: {
       struct timeval tv;
