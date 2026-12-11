@@ -132,7 +132,7 @@ func prepareData(root, ikernel string, lockscreen bool) error {
 		return err
 	}
 	// After disableDaemons: a daemon of iDroid's can bring back one it disables.
-	if err := disableDaemons(filepath.Join(v, "db/com.apple.xpc.launchd"), isWatch(root)); err != nil {
+	if err := disableDaemons(filepath.Join(v, "db/com.apple.xpc.launchd"), isWatch(root), offOptionalLabels(root)); err != nil {
 		return err
 	}
 	return ensureOwnJobs(root)
@@ -294,7 +294,8 @@ func makeDisk(root, ikernel string) error {
 // enabled makes launchd hold their MachServices while respawning them every 10 s, stalling
 // clients such as appstored (45 s SystemAppMigrator timeout) and generating crash loops
 // during boot. Labels the system has disabled itself are kept.
-func disableDaemons(dir string, watch bool) error {
+// off: launchdOptionalLabels that files/guest-off turns off; the others are taken out.
+func disableDaemons(dir string, watch bool, off []string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
@@ -313,7 +314,13 @@ func disableDaemons(dir string, watch bool) error {
 	for _, label := range launchdReenabledLabels {
 		delete(disabled, label)
 	}
+	for label := range launchdOptionalLabels {
+		delete(disabled, label)
+	}
 	for _, label := range disabledLabels(watch) {
+		disabled[label] = true
+	}
+	for _, label := range off {
 		disabled[label] = true
 	}
 	b, err := plist.MarshalIndent(disabled, plist.XMLFormat, "\t")

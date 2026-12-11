@@ -253,7 +253,15 @@ final class GuestFiles {
      * tools/fwprep/launchd.go's launchdPruneVersion: a root whose job cache an older fwprep
      * pruned gets this one's daemon lists from `fwprep job`, without a firmware install.
      */
-    private static final String LAUNCHD_PRUNE = "p1-2-v8-f3\n";
+    private static final String LAUNCHD_PRUNE = "p1-2-v8-f4\n";
+
+    /**
+     * launchd.go's launchdPruneStamp: the version, then "WORD-off" for each daemon of its
+     * launchdOptionalLabels that files/guest-off turns off (a changed word runs `fwprep job`).
+     */
+    private static String pruneStamp(File root) {
+        return LAUNCHD_PRUNE + (isOff(root, "photoanalysisd") ? "photoanalysisd-off\n" : "");
+    }
 
     // fwprep owns the job cache, which a firmware install replaces.
     private static void daemonJobs(Context c, File root) {
@@ -266,7 +274,7 @@ final class GuestFiles {
             File stamp = new File(root, "System/Library/xpc/.launchd.pruned");
             // No stamp: a cache an older fwprep pruned without one, which fwprep makes again.
             boolean current = stamp.exists() &&
-                    new String(readAll(stamp), java.nio.charset.StandardCharsets.ISO_8859_1).equals(LAUNCHD_PRUNE);
+                    new String(readAll(stamp), java.nio.charset.StandardCharsets.ISO_8859_1).equals(pruneStamp(root));
             if (current && jobs.contains("dev.idroid.installd") &&
                     jobs.contains("dev.idroid.dns") == new File(root, "usr/libexec/idroid-dns").exists() &&
                     jobs.contains("dev.idroid.location") == new File(root, "usr/libexec/idroid-locationd").exists() &&
