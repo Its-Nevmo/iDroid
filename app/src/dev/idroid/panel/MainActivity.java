@@ -258,6 +258,7 @@ public final class MainActivity extends Activity {
         if (modesOn) modes.start();
         followNightMode();
         Notifications.start(this, true);  // iOS's notifications go to the shade while it is not shown
+        BackgroundService.start(this);  // iOS keeps running while the app is elsewhere
         new Thread(() -> IosApps.publish(app), "apps").start();  // iOS's apps in iDroid's long-press menu
         if (!GuestFiles.isOff(guestRoot, "photos")) PhotosOut.start(this);
         SendToAndroid.start(this);  // what iOS puts in On My iPhone > Send to Android, in Download/iOS  // iOS's new photos in Android's gallery
