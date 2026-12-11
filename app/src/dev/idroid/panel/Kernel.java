@@ -93,6 +93,8 @@ final class Kernel {
         if (GuestFiles.isOff(root, "qos")) cmd.add("--no-qos-nice");
         // The display as iOS's backlight (the brightness slider keeps its place), off by word.
         if (GuestFiles.isOff(root, "backlight")) cmd.add("--no-backlight");
+        // getaddrinfo's DNS-SD socket, served by idroid-dns (tiann/iDroid#210), off by word.
+        if (GuestFiles.isOff(root, "dnssd")) cmd.add("--no-dnssd");
         if (GuestFiles.isOff(root, "motion")) cmd.add("--no-motion");
         else if (GuestFiles.isOff(root, "rotation")) cmd.add("--no-rotation");
         if (HardwareKeyboard.wanted(c, root)) cmd.add("--keyboard");  // an attached keyboard, as iOS's

@@ -36,6 +36,10 @@ void dispatch(ucontext_t* uc);
 
 // Implemented per family.
 Sys bsd(Ctx& c, int num, const uint64_t* a);
+
+// DNS-SD's local socket at /var/run/mDNSResponder, and descriptors passed over local
+// sockets (bsd_net.cpp). --no-dnssd: off, the guest has no local sockets by path.
+extern bool g_dnssd_socket;
 uint64_t mach(Ctx& c, int num, const uint64_t* a);
 
 // In a forked child: forget the parent's psynch mutex handoffs.
