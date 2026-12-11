@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 
 	"github.com/blacktop/go-plist"
@@ -16,7 +17,7 @@ import (
 // Bump whenever launchdDisabledLabels, launchdDisabledAppExtensions, or
 // launchdCoreKeepLabels changes so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v8-f3\n"
+const launchdPruneVersion = "p1-2-v8-f4\n"
 
 // Daemons disabled in /private/var/db/com.apple.xpc.launchd/disabled.plist and removed
 // from /System/Library/xpc/launchd.plist. Covers hardware drivers absent on Android,
@@ -232,7 +233,6 @@ var launchdDisabledLabels = []string{
 	"com.apple.donotdisturbd",
 	"com.apple.liveactivitiesd",
 	"com.apple.mediaanalysisd",
-	"com.apple.photoanalysisd",
 
 	// Widgets / Spotlight / Accessibility / Background indexers.
 	"com.apple.searchd",
@@ -289,6 +289,41 @@ var launchdReenabledLabels = []string{
 	"com.apple.chronod",
 	"com.apple.locationd",
 	"com.apple.mobile.lockdown",
+}
+
+// Daemons started on demand unless files/guest-off names their word (or "all"), which
+// disables them as launchdDisabledLabels does: ones an app needs whose cost on a device is
+// not yet known.
+//
+//	com.apple.photoanalysisd: the Photos library's graph. The Photos widget (PhotosReliveWidget)
+//	shows the featured photos and memories it picks: with it disabled the widget never gets an
+//	entry and stays on its gray placeholder bars. Word "photoanalysisd".
+var launchdOptionalLabels = map[string]string{
+	"com.apple.photoanalysisd": "photoanalysisd",
+}
+
+// offOptionalLabels: the launchdOptionalLabels that files/guest-off (beside root) turns off,
+// sorted.
+func offOptionalLabels(root string) []string {
+	dir := filepath.Dir(filepath.Clean(root))
+	var out []string
+	for label, word := range launchdOptionalLabels {
+		if guestOff(dir, word) || guestOff(dir, "all") {
+			out = append(out, label)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// launchdPruneStamp: what .launchd.pruned holds for a cache pruned with these labels off
+// (GuestFiles.java makes the same string to see whether `fwprep job` must run).
+func launchdPruneStamp(off []string) string {
+	s := launchdPruneVersion
+	for _, label := range off {
+		s += launchdOptionalLabels[label] + "-off\n"
+	}
+	return s
 }
 
 // Poster (wallpaper) AppExtensions removed from launchd.plist's AppExtensions table. None:
@@ -370,12 +405,14 @@ func pruneLaunchdCache(root string) error {
 	cachePath := filepath.Join(xpcDir, "launchd.plist")
 	origPath := cachePath + ".orig"
 	stampPath := filepath.Join(xpcDir, ".launchd.pruned")
+	off := offOptionalLabels(root)
+	stamp := launchdPruneStamp(off)
 
 	if _, err := os.Stat(cachePath); os.IsNotExist(err) {
 		return nil
 	}
 	if _, err := os.Stat(origPath); err == nil {
-		if b, err := os.ReadFile(stampPath); err == nil && string(b) == launchdPruneVersion {
+		if b, err := os.ReadFile(stampPath); err == nil && string(b) == stamp {
 			return nil
 		}
 	} else if os.IsNotExist(err) {
@@ -405,7 +442,7 @@ func pruneLaunchdCache(root string) error {
 	}
 
 	watch := isWatch(root)
-	pruneLaunchdDocFor(doc, watch)
+	pruneLaunchdDocFor(doc, watch, off)
 	// iDroid's own jobs go into the same write: a cache made again from .orig never stands
 	// without them, whatever happens after this. The stamp follows only once it is written.
 	// (They are built for the phone's system.)
@@ -427,7 +464,7 @@ func pruneLaunchdCache(root string) error {
 		os.Remove(tmp)
 		return fmt.Errorf("replace launchd.plist: %w", err)
 	}
-	return os.WriteFile(stampPath, []byte(launchdPruneVersion), 0o644)
+	return os.WriteFile(stampPath, []byte(stamp), 0o644)
 }
 
 // On a watch the system application is Carousel, and the daemons that keep a phone in
@@ -481,12 +518,17 @@ func disabledLabels(watch bool) []string {
 	return append(out, watchDisabledLabels...)
 }
 
-func pruneLaunchdDoc(doc map[string]any) { pruneLaunchdDocFor(doc, false) }
+func pruneLaunchdDoc(doc map[string]any) { pruneLaunchdDocFor(doc, false, nil) }
 
-func pruneLaunchdDocFor(doc map[string]any, watch bool) {
+// pruneLaunchdDocFor prunes doc for a phone or a watch; off: launchdOptionalLabels to
+// disable as well.
+func pruneLaunchdDocFor(doc map[string]any, watch bool, off []string) {
 	if lds, ok := doc["LaunchDaemons"].(map[string]any); ok {
 		disabled := map[string]bool{}
 		for _, l := range disabledLabels(watch) {
+			disabled[l] = true
+		}
+		for _, l := range off {
 			disabled[l] = true
 		}
 		for key, rawJob := range lds {
@@ -807,7 +849,7 @@ func jobCmd(args []string) error {
 	// install. The disabled overrides first, then the cache, which is made again from .orig
 	// with iDroid's jobs in it and stamped only once written (pruneLaunchdCache does nothing
 	// where the stamp is this version): a step that fails leaves the next run to finish it.
-	if err := disableDaemons(filepath.Join(*root, "private/var/db/com.apple.xpc.launchd"), isWatch(*root)); err != nil {
+	if err := disableDaemons(filepath.Join(*root, "private/var/db/com.apple.xpc.launchd"), isWatch(*root), offOptionalLabels(*root)); err != nil {
 		return err
 	}
 	if err := pruneLaunchdCache(*root); err != nil {

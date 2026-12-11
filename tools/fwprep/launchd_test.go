@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -231,7 +232,7 @@ func TestDisableDaemonsPreservesExistingOnFailure(t *testing.T) {
 	}
 	defer os.Chmod(db, 0o755)
 
-	if err := disableDaemons(db, false); err == nil {
+	if err := disableDaemons(db, false, nil); err == nil {
 		t.Fatal("expected error writing into read-only directory")
 	}
 	after, err := os.ReadFile(path)
@@ -420,7 +421,7 @@ func TestBothRestoreFilesAreWrittenTogether(t *testing.T) {
 func TestLocationdIsThePhonesAlone(t *testing.T) {
 	for _, watch := range []bool{false, true} {
 		db := filepath.Join(t.TempDir(), "com.apple.xpc.launchd")
-		if err := disableDaemons(db, watch); err != nil {
+		if err := disableDaemons(db, watch, nil); err != nil {
 			t.Fatal(err)
 		}
 		var disabled map[string]any
@@ -462,7 +463,7 @@ func TestLocationJob(t *testing.T) {
 	if err := writePlist(cache, map[string]any{"LaunchDaemons": map[string]any{}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := disableDaemons(launchdDB, false); err != nil {
+	if err := disableDaemons(launchdDB, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(daemon, nil, 0o755); err != nil {
@@ -616,5 +617,53 @@ func TestHostdJob(t *testing.T) {
 		if ok != installed || (installed && !reflect.DeepEqual(job, hostdJob())) {
 			t.Fatalf("installed=%t: hostd job %#v", installed, job)
 		}
+	}
+}
+
+// photoanalysisd runs on demand unless files/guest-off (beside the root) names it or "all";
+// the stamp says which, as GuestFiles.java expects.
+func TestOptionalLabelsFollowGuestOff(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "root")
+	if off := offOptionalLabels(root); len(off) != 0 {
+		t.Fatalf("no guest-off: off %v", off)
+	}
+	if s := launchdPruneStamp(nil); s != launchdPruneVersion {
+		t.Fatalf("stamp %q", s)
+	}
+	for _, word := range []string{"photoanalysisd", "all"} {
+		if err := os.WriteFile(filepath.Join(dir, "guest-off"), []byte("x\n"+word+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		off := offOptionalLabels(root)
+		if len(off) != 1 || off[0] != "com.apple.photoanalysisd" {
+			t.Fatalf("%s: off %v", word, off)
+		}
+		if s := launchdPruneStamp(off); s != launchdPruneVersion+"photoanalysisd-off\n" {
+			t.Fatalf("%s: stamp %q", word, s)
+		}
+	}
+	doc := map[string]any{"LaunchDaemons": map[string]any{
+		"a": map[string]any{"Label": "com.apple.photoanalysisd", "RunAtLoad": true},
+	}}
+	pruneLaunchdDocFor(doc, false, nil)
+	job, ok := doc["LaunchDaemons"].(map[string]any)["a"].(map[string]any)
+	if !ok || job["RunAtLoad"] != nil {
+		t.Fatalf("on: job %v", job)
+	}
+	pruneLaunchdDocFor(doc, false, []string{"com.apple.photoanalysisd"})
+	if _, ok := doc["LaunchDaemons"].(map[string]any)["a"]; ok {
+		t.Fatal("off: job kept")
+	}
+	db := filepath.Join(dir, "db")
+	if err := disableDaemons(db, false, []string{"com.apple.photoanalysisd"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := disableDaemons(db, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(filepath.Join(db, "disabled.plist"))
+	if bytes.Contains(b, []byte("photoanalysisd")) {
+		t.Fatal("photoanalysisd stays disabled after the word is gone")
 	}
 }

@@ -391,6 +391,11 @@ switches it off. Experimental: not yet tested on a device.
 (Auto-Lock, or the side button), Android's own screen timeout applies again instead of keeping
 a black screen lit. "autolock" in `files/guest-off` keeps the screen on whatever iOS does.
 
+**Photos widget**: `photoanalysisd`, which picks the featured photos and memories the Photos
+widget shows, starts on demand instead of being disabled. "photoanalysisd" in
+`files/guest-off` disables it again (takes effect at the next start of iOS). Experimental: not
+yet tested on a device.
+
 **iOS's apps on Android's home screen**: the `apps` module of `idroid-hostd` lists the apps
 iOS's Home Screen shows, with their icons, and "iOS apps" in iDroid's long-press menu lists
 them: tap one to open it in iOS, touch and hold to pin it to Android's home screen. A pinned
