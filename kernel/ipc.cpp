@@ -1901,9 +1901,9 @@ uint64_t eventlink_wait(uint32_t name, uint32_t thread, uint64_t count, uint64_t
   for (;;) {
     int64_t ns = -1;
     if (deadline) {
-      uint64_t now = now_abs();
+      uint64_t now = commpage::absolute_time();
       __uint128_t ticks = deadline > now ? deadline - now : 0;
-      __uint128_t left = ticks * commpage::g_timebase_numer / commpage::g_timebase_denom;
+      __uint128_t left = ticks * commpage::kTimebaseNumer / commpage::kTimebaseDenom;
       ns = left > INT64_MAX ? INT64_MAX : static_cast<int64_t>(left);
     }
     bool woken = shm::wait(&port->seq, seq, ns);
