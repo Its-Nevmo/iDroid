@@ -326,6 +326,13 @@ final class Gpu {
         // files/guest-off, which refuses them again.
         if (GuestFiles.isOff(new File(home, "root"), "two-plane-blend"))
             b.environment().put("IDROID_TWO_PLANE_EXACT", "1");
+        // A Core Animation draw that reads its own target (glass, blur and vibrancy layers) on a
+        // GPU without raster order is drawn one triangle at a time (upstream #85); before each such
+        // draw the pass was ended and begun again, storing and loading every attachment of the
+        // screen. Now only where another kind of draw came between: back to a restart before each
+        // with "fetch-restart" in files/guest-off (black edges on glass or text would point here).
+        if (GuestFiles.isOff(new File(home, "root"), "fetch-restart"))
+            b.environment().put("IDROID_FETCH_RESTART_EACH", "1");
         if (trial(home, "effects")) b.environment().put("IDROID_ALPHA_OPAQUE", "1");
         if (trial(home, "raster-order")) b.environment().put("IDROID_RASTER_ORDER", "1");
     }
@@ -346,6 +353,10 @@ final class Gpu {
      * <li>effects: Core Animation's luma boost and backdrop compute stay on (PR #8 turns them
      *   off). (IDROID_ALPHA_OPAQUE, which it also sets, no longer reaches metal2vulkan since
      *   upstream #128 reads the alpha plane in place.)
+     * <li>compute-blur: Core Animation blurs with its compute kernels, not render passes (drops
+     *   CA_DISABLE_COMPUTE_BLUR); backdrop-compute: the same for its backdrops (drops
+     *   CA_DISABLE_BACKDROP_COMPUTE). For timing app open and close against the default; files/
+     *   gpu-host.log's "passes over" and "pacing over" lines, every 15 s, give the cost.
      * <li>raster-order: sets IDROID_RASTER_ORDER, which metal2vulkan no longer reads: raster
      *   order is enabled wherever the driver reports it, and upstream #85 restarts a pass
      *   between overlapping draws where it does not. Kept only so an old gpu-trials file parses.
@@ -383,9 +394,13 @@ final class Gpu {
             Collections.addAll(o, "--gpu-not", "cameracaptured");
         Collections.addAll(o, "--guest-env", "CA_DISABLE_PRECOMPILED_PIPELINES=1",
                 "--guest-env", "CA_DISABLE_COMPRESSED_CG_IMAGES=1",
-                "--guest-env", "RB_DISABLE_GPU=1",
-                "--guest-env", "CA_DISABLE_COMPUTE_BLUR=1",
-                "--guest-env", "CA_DISABLE_BACKDROP_COMPUTE=1");
+                "--guest-env", "RB_DISABLE_GPU=1");
+        // Blurs and backdrops as render passes (scripts/boot-gpu.sh says why), unless a trial
+        // asks for Core Animation's compute kernels again, to compare their cost on this GPU.
+        if (!trial(Kernel.home(c), "compute-blur"))
+            Collections.addAll(o, "--guest-env", "CA_DISABLE_COMPUTE_BLUR=1");
+        if (!trial(Kernel.home(c), "backdrop-compute"))
+            Collections.addAll(o, "--guest-env", "CA_DISABLE_BACKDROP_COMPUTE=1");
         if (XIAOMI_O1) {
             // Mali lacks feedback and storage access for Core Animation's two-plane XR target.
             Collections.addAll(o, "--guest-env", "CA_DISABLE_LUMA_BOOST=1");
