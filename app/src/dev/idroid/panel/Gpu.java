@@ -370,6 +370,10 @@ final class Gpu {
      *   CA_DISABLE_COMPUTE_BLUR); backdrop-compute: the same for its backdrops (drops
      *   CA_DISABLE_BACKDROP_COMPUTE). For timing app open and close against the default; files/
      *   gpu-host.log's "passes over" and "pacing over" lines, every 15 s, give the cost.
+     * <li>cg-compressed: Core Animation keeps compressed images as their GPU stores them
+     *   (CA_DISABLE_COMPRESSED_CG_IMAGES left out), a trial for Photos' squeezed thumbnails.
+     * <li>rb-gpu: SwiftUI's RenderBox draws on the GPU (RB_DISABLE_GPU left out), the same
+     *   trial; scripts/boot-gpu.sh says why it is off (black widgets and corners).
      * <li>raster-order: sets IDROID_RASTER_ORDER, which metal2vulkan no longer reads: raster
      *   order is enabled wherever the driver reports it, and upstream #85 restarts a pass
      *   between overlapping draws where it does not. Kept only so an old gpu-trials file parses.
@@ -433,9 +437,14 @@ final class Gpu {
         File cameraProvider = new File(home, "root/System/Library/MediaCapture/ISP.mediacapture");
         if (!cameraProvider.isFile())
             Collections.addAll(o, "--gpu-not", "cameracaptured");
-        Collections.addAll(o, "--guest-env", "CA_DISABLE_PRECOMPILED_PIPELINES=1",
-                "--guest-env", "CA_DISABLE_COMPRESSED_CG_IMAGES=1",
-                "--guest-env", "RB_DISABLE_GPU=1");
+        Collections.addAll(o, "--guest-env", "CA_DISABLE_PRECOMPILED_PIPELINES=1");
+        // Photos' grid shows its thumbnails squeezed to a square on the GPU, cropped on the CPU,
+        // and not through its YCbCr textures (guest-off "ycbcr420" left the squeezed ones as
+        // they were): trials that take one of these back, to find which one does it.
+        if (!trial(Kernel.home(c), "cg-compressed"))
+            Collections.addAll(o, "--guest-env", "CA_DISABLE_COMPRESSED_CG_IMAGES=1");
+        if (!trial(Kernel.home(c), "rb-gpu"))
+            Collections.addAll(o, "--guest-env", "RB_DISABLE_GPU=1");
         // Blurs and backdrops as render passes (scripts/boot-gpu.sh says why), unless a trial
         // asks for Core Animation's compute kernels again, to compare their cost on this GPU.
         if (!trial(Kernel.home(c), "compute-blur"))

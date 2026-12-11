@@ -305,6 +305,9 @@ final class CameraLink implements Closeable {
             if (focus != null) lens.put("hasAutoFocus", focus > 0);
             lenses.put(name, lens);
             Float zoom = facing == CameraCharacteristics.LENS_FACING_BACK && !noUltraWide ? widestZoom(info) : null;
+            if (facing == CameraCharacteristics.LENS_FACING_BACK && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+                Log.i("iDroidCamera", "back camera " + id + " zoom ratios " +
+                      info.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE) + (noUltraWide ? ", ultra wide off" : ""));
             if (zoom != null && !lenses.has(ULTRA_WIDE)) {
                 JSONObject wide = new JSONObject(lens.toString());
                 if (focal != null && focal.length > 0) wide.put("FocalLength", focal[0] * zoom);
@@ -369,7 +372,8 @@ final class CameraLink implements Closeable {
                         dimensions.putInt(swap ? src.getHeight() : src.getWidth()).putInt(swap ? src.getWidth() : src.getHeight());
                     client.socket.getOutputStream().write(dimensions.array());
                     Log.i("iDroidCamera", "Camera2 " + camera.getId() + " preview " + reader.getWidth() + "x" +
-                          reader.getHeight() + " still " + still.getWidth() + "x" + still.getHeight() + " copy rotation " + copyRotation);
+                          reader.getHeight() + " still " + still.getWidth() + "x" + still.getHeight() + " copy rotation " + copyRotation +
+                          (client.front ? " front" : client.wide ? " ultra wide at zoom " + zoomRatio : " back"));
                     configured.setRepeatingRequest(preview, null, handler);
                 } catch (IOException | CameraAccessException | IllegalStateException e) { disconnect(client.socket); }
             }

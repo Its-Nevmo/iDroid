@@ -506,6 +506,8 @@ int ISPCaptureDeviceCreate(CFAllocatorRef alloc, CFTypeRef deviceID,
     state->device = path;
     state->port = CFRetain((CFStringRef)port);
     state->unique = CFRetain((CFStringRef)name);
+    fprintf(stderr, "camera-provider stream %s (%s, %s) %dx%d\n", name.UTF8String, path,
+            port.UTF8String, state->width, state->height);
     state->properties = [device[@"iDroidLensProperties"] mutableCopy];
     [streams addObject:(id)stream];
     CFRelease(stream);
