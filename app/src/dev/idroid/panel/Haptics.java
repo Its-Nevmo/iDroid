@@ -36,6 +36,18 @@ class Haptics implements HapticDetector.Sink {
     private long until;      // when the vibration under way ends by itself; 0: none
     private int amplitudeNow;
 
+    /** Try the vendor effects when Android cannot compose a tap at the requested strength. */
+    static Haptics of(Context c) {
+        Haptics h = new Haptics(c);
+        if (h.vibrator.hasVibrator() && !h.primitives) {
+            Haptics makers = LinearMotorHaptics.create(c);
+            if (makers == null) makers = RichTapHaptics.create(c);
+            if (makers != null) h = makers;
+        }
+        Log.i(TAG, "played by " + h.getClass().getSimpleName());
+        return h;
+    }
+
     Haptics(Context c) {
         vibrator = (Vibrator) c.getSystemService(Context.VIBRATOR_SERVICE);
         amplitude = vibrator.hasAmplitudeControl();

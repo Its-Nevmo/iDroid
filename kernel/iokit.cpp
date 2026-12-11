@@ -1641,6 +1641,10 @@ constexpr uint32_t kUsageConsumerControl = 0x01, kUsageTouchScreen = 0x04;
 constexpr uint32_t kUsagePageAppleVendor = 0xFF00, kUsagePageAppleVendorMotion = 0xFF0C, kUsagePageSensor = 0x20;
 constexpr uint32_t kUsageAccel = 0x03, kUsageGyro = 0x09, kUsageCompass = 0x0A;
 constexpr uint32_t kUsageDeviceMotion = 0x05, kUsageDeviceOrientation = 0x8A;
+// The ring/silent switch: a key of the telephony page (Ringer) on a telephony device, down
+// when the switch is at ring. backboardd reads its position at start with copyEvent and
+// takes a phone that gives none for one at silent.
+constexpr uint32_t kUsagePageTelephony = 0x0B, kUsageTelephonyPhone = 0x01, kUsageRinger = 0x2E;
 
 struct HidService {
   int node = -1;
@@ -1651,6 +1655,7 @@ struct HidService {
 };
 std::mutex g_hid_lock;
 std::vector<HidService> g_hid;   // the services with a client
+bool g_ringer_on = true;         // the switch's position: at ring until the host says otherwise
 struct { bool down, from_edge; int source; float x, y; } g_fingers[5];
 
 // The service of a node (made on first use), or of a usage page. Lock held.
@@ -2110,6 +2115,9 @@ void input_from_host(const hostlink::Input& in) {
       f.source = in.source;
     } else if (f.source != in.source) return;
     touch_from_host(*d, in.a, in.b, in.x, in.y, in.time_ns);
+  } else if (in.kind == hostlink::Input::kKey && in.a == (kUsagePageTelephony << 16 | kUsageRinger)) {
+    g_ringer_on = in.b != 0;
+    if (HidService* d = hid_service_for(kUsagePageTelephony, kUsageTelephonyPhone)) enqueue_key(*d, kUsagePageTelephony, kUsageRinger, g_ringer_on);
   } else if (in.kind == hostlink::Input::kKey) {
     const uint32_t page = in.a >> 16;
     HidService* d = page == kUsagePageKeyboard ? hid_service_for(kUsagePageGenericDesktop, kUsageKeyboard)
@@ -2970,9 +2978,52 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         // hang waiting for the next wake instead of activating immediately.
         oscal[0] = 1;
       } else if (conforms(g_nodes[cn.node], "IOHIDEventService")) {
-        // IOHIDEventServiceUserClient: 0 open(options), 1 close. Nothing here answers
-        // copyEvent or takes element values.
-        if (selector > 1) { out.ret = kIOReturnUnsupported; return true; }
+        // IOHIDEventServiceUserClient: 0 open(options), 1 close, 2 copyEvent(type, options;
+        // the matching event) -> the event. Only the telephony device answers copyEvent,
+        // with the ring/silent switch's position; nothing takes element values.
+        if (selector == 2) {
+          struct {
+            HidEventHeader h;
+            HidKeyboardEventData e;
+          } __attribute__((packed)) q{};
+          const auto& n = g_nodes[cn.node].props;
+          const Value* page = n.get("PrimaryUsagePage");
+          const Value* usage = n.get("PrimaryUsage");
+          HidKeyboardEventData match{};
+          if (inband.size() >= sizeof q) memcpy(&match, inband.data() + sizeof q.h, sizeof match);
+          if (!page || page->num != kUsagePageTelephony || !usage || usage->num != kUsageTelephonyPhone ||
+              scalars.empty() || scalars[0] != 3 || match.usage_page != kUsagePageTelephony ||
+              match.usage != kUsageRinger) {
+            out.ret = kIOReturnUnsupported;
+            return true;
+          }
+          q.h.timestamp = commpage::absolute_time();
+          q.h.sender = g_nodes[cn.node].id;
+          q.h.options = kHidOptAbsolute;
+          q.h.event_count = 1;
+          q.e.size = sizeof q.e;
+          q.e.type = 3;  // keyboard
+          q.e.options = kHidOptAbsolute;
+          q.e.usage_page = kUsagePageTelephony;
+          q.e.usage = kUsageRinger;
+          {
+            std::lock_guard<std::mutex> hold(g_hid_lock);
+            q.e.down = g_ringer_on;
+          }
+          if (ool_addr && ool_out) {
+            if (ool_out < sizeof q || !vm::range_in_guest(ool_addr, sizeof q)) { out.ret = kIOReturnBadArgument; return true; }
+            memcpy(reinterpret_cast<void*>(ool_addr), &q, sizeof q);
+            ool_written = sizeof q;
+            inband_out = 0;
+          } else {
+            if (inband_out < sizeof q) { out.ret = kIOReturnBadArgument; return true; }
+            inband_out = sizeof q;
+            memcpy(obytes.data(), &q, sizeof q);
+          }
+        } else if (selector > 1) {
+          out.ret = kIOReturnUnsupported;
+          return true;
+        }
       } else if (!accepting(cls)) {
         out.ret = kIOReturnUnsupported;
         return true;
