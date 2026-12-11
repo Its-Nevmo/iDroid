@@ -37,8 +37,10 @@ final class GuestFiles {
                 File f = new File(root, "usr/libexec/" + daemon);
                 if (f.exists() && f.delete()) Log.i(TAG, "guest-off: " + daemon + " not installed");
             }
-            daemonJobs(c, root);  // a daemon taken away loses its job
         }
+        // Before every boot, not only when a daemon was copied: fwprep job's migrations reach
+        // roots whose daemons are already current.
+        daemonJobs(c, root);  // a daemon taken away loses its job
         // The camera shim: loaded only by the programs ikernel's --camera-apps names (docs/camera.md).
         File shim = new File(root, "usr/lib/idroid/libidroidcam.dylib");
         if (!isOff(root, "camera")) copy(c, "assets/camera/", new File(root, "usr/lib/idroid"));
@@ -179,7 +181,8 @@ final class GuestFiles {
             byte[] all = readAll(cache);
             String jobs = new String(all, java.nio.charset.StandardCharsets.ISO_8859_1);
             File stamp = new File(root, "System/Library/xpc/.launchd.pruned");
-            boolean current = !stamp.exists() ||
+            // No stamp: a cache an older fwprep pruned without one, which fwprep makes again.
+            boolean current = stamp.exists() &&
                     new String(readAll(stamp), java.nio.charset.StandardCharsets.ISO_8859_1).equals(LAUNCHD_PRUNE);
             if (current && jobs.contains("dev.idroid.installd") &&
                     jobs.contains("dev.idroid.dns") == new File(root, "usr/libexec/idroid-dns").exists() &&

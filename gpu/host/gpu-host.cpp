@@ -1538,9 +1538,10 @@ class Host {
           destroy.obj_id = obj_id;
           post(bytes_of(destroy));
         }
-        if (reply_type == RGFX_EVT_PIPELINE_REFLECTION &&
-            (r != kIOReturnSuccess || reflection_status(reply) != RGFX_STATUS_OK))
-          pipeline_refused(c.name, type, struct_in, size, r == kIOReturnSuccess ? reflection_status(reply) : 0, r);
+        // Only the device's own refusal: not a transport error or an asker that went away.
+        if (reply_type == RGFX_EVT_PIPELINE_REFLECTION && r == kIOReturnSuccess &&
+            reflection_status(reply) != RGFX_PIPELINE_OK)
+          pipeline_refused(c.name, type, struct_in, size, reflection_status(reply), r);
         if (r != kIOReturnSuccess) return r;
         if (type == RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN && size == sizeof(RgfxHeapTextureSizeAndAlign) &&
             reply.size() >= sizeof(RgfxSizeAndAlign)) {

@@ -343,24 +343,34 @@ void init() {
   g->next_id = 1;
 }
 
+// How many refused creates this process has logged: allocation failures, and the compressed
+// formats WebKit is expected to retry as linear, each with a limit of its own. A new process
+// (fork, spawn, exec) starts again at 0.
+static std::atomic<uint32_t> g_fails_logged{0};
+static std::atomic<uint32_t> g_fallbacks_logged{0};
+
 void reset() {
   new (&g_local_lock) std::mutex();
   g_local.clear();
+  g_fails_logged = 0;
+  g_fallbacks_logged = 0;
 }
 
 void reset_after_fork() {
   // Held, perhaps, by a thread of the parent's that is not here.
   new (&g_local_lock) std::mutex();
+  g_fails_logged = 0;
+  g_fallbacks_logged = 0;
 }
 
 // A surface that could not be made: a picture that stays blank (a wallpaper, a widget, a
-// folder icon) often starts as one. Said without --log, at most kCreateFailsLogged times in a
-// process, with the program and what was asked.
-void create_failed(const char* why, const Props& p, int32_t ret) {
-  static std::atomic<uint32_t> fails{0};
-  constexpr uint32_t kCreateFailsLogged = 32;
-  uint32_t n = ++fails;
-  if (n > kCreateFailsLogged) return;
+// folder icon) often starts as one. Said without --log, with the program and what was asked:
+// at most 32 failures and 4 expected fallbacks in a process, so the fallbacks never use up
+// the failures' room.
+void create_failed(const char* why, const Props& p, int32_t ret, bool fallback = false) {
+  const uint32_t limit = fallback ? 4 : 32;
+  uint32_t n = ++(fallback ? g_fallbacks_logged : g_fails_logged);
+  if (n > limit) return;
   const char* base = strrchr(g_exe_path, '/');
   char fmt[5] = {static_cast<char>(p.pixel_format >> 24), static_cast<char>(p.pixel_format >> 16),
                  static_cast<char>(p.pixel_format >> 8), static_cast<char>(p.pixel_format), 0};
@@ -369,7 +379,7 @@ void create_failed(const char* why, const Props& p, int32_t ret) {
   logf("ikernel: %s: IOSurface create refused (%s): %llux%llu fmt %#x '%s' planes %u size %#llx: %#x%s",
        base ? base + 1 : g_exe_path, why, (unsigned long long)p.width, (unsigned long long)p.height,
        p.pixel_format, fmt, p.plane_count, (unsigned long long)p.alloc_size, static_cast<uint32_t>(ret),
-       n == kCreateFailsLogged ? " (no more of these from this process)" : "");
+       n == limit ? " (no more of these from this process)" : "");
 }
 
 int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::string& struct_in,
@@ -383,7 +393,7 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
       // Unsupported, not only the two WebKit asks for today ('&w3r', '&b38'): '&RhA', a 16-bit
       // float RGBA surface that SBRendererService asks for, is the same family.
       if ((props->pixel_format >> 24) == '&') {
-        create_failed("compressed format, retried linear", *props, kIOReturnUnsupported);
+        create_failed("compressed format, retried linear", *props, kIOReturnUnsupported, true);
         return kIOReturnUnsupported;
       }
       Props p = *props;

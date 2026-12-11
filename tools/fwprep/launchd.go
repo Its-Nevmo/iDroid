@@ -373,6 +373,13 @@ func pruneLaunchdCache(root string) error {
 	}
 
 	pruneLaunchdDoc(doc)
+	// iDroid's own jobs go into the same write: a cache made again from .orig never stands
+	// without them, whatever happens after this. The stamp follows only once it is written.
+	if lds, ok := doc["LaunchDaemons"].(map[string]any); ok {
+		if _, err := ownJobs(root, lds); err != nil {
+			return err
+		}
+	}
 
 	out, err := plist.Marshal(doc, plist.BinaryFormat)
 	if err != nil {
@@ -650,12 +657,38 @@ func ensureOwnJobs(root string) error {
 	if !ok {
 		return fmt.Errorf("launchd.plist has no LaunchDaemons")
 	}
+	changed, err := ownJobs(root, lds)
+	if err != nil {
+		return err
+	}
+	if !changed {
+		return nil
+	}
+	out, err := plist.Marshal(doc, plist.BinaryFormat)
+	if err != nil {
+		return fmt.Errorf("marshal launchd.plist: %w", err)
+	}
+	tmp := cachePath + ".tmp"
+	if err := os.WriteFile(tmp, out, 0o644); err != nil {
+		return fmt.Errorf("write launchd.plist: %w", err)
+	}
+	if err := os.Rename(tmp, cachePath); err != nil {
+		os.Remove(tmp)
+		return fmt.Errorf("replace launchd.plist: %w", err)
+	}
+	return nil
+}
+
+// ownJobs puts iDroid's jobs into a cache's LaunchDaemons as the guest daemons present ask.
+// Says whether anything changed.
+func ownJobs(root string, lds map[string]any) (bool, error) {
 	want := installerJob()
 	changed := !reflect.DeepEqual(lds[installerJobKey], want)
+	lds[installerJobKey] = want
 	mdns, _ := lds[mdnsJobKey].(map[string]any)
 	services, _ := mdns["MachServices"].(map[string]any)
 	const service = "com.apple.dnssd.service"
-	_, err = os.Stat(filepath.Join(root, "usr/libexec/idroid-dns"))
+	_, err := os.Stat(filepath.Join(root, "usr/libexec/idroid-dns"))
 	if err == nil && services != nil {
 		job := map[string]any{
 			"Label":            "dev.idroid.dns",
@@ -673,11 +706,11 @@ func ensureOwnJobs(root string) error {
 	}
 	located, err := ensureLocation(root, lds)
 	if err != nil {
-		return err
+		return false, err
 	}
 	probed, err := ensureCameraProbe(root, lds)
 	if err != nil {
-		return err
+		return false, err
 	}
 	_, err = os.Stat(filepath.Join(root, "usr/libexec/idroid-pasteboardd"))
 	if err == nil {
@@ -691,29 +724,13 @@ func ensureOwnJobs(root string) error {
 			changed = true
 		}
 	} else {
-		return err
+		return false, err
 	}
 	hosted, err := ensureJob(root, lds, hostdJobKey, "usr/libexec/idroid-hostd", hostdJob())
 	if err != nil {
-		return err
+		return false, err
 	}
-	if !changed && !located && !probed && !hosted {
-		return nil
-	}
-	lds[installerJobKey] = want
-	out, err := plist.Marshal(doc, plist.BinaryFormat)
-	if err != nil {
-		return fmt.Errorf("marshal launchd.plist: %w", err)
-	}
-	tmp := cachePath + ".tmp"
-	if err := os.WriteFile(tmp, out, 0o644); err != nil {
-		return fmt.Errorf("write launchd.plist: %w", err)
-	}
-	if err := os.Rename(tmp, cachePath); err != nil {
-		os.Remove(tmp)
-		return fmt.Errorf("replace launchd.plist: %w", err)
-	}
-	return nil
+	return changed || located || probed || hosted, nil
 }
 
 func jobCmd(args []string) error {
@@ -726,10 +743,12 @@ func jobCmd(args []string) error {
 	// As `fwprep data` ends: a root prepared by an older fwprep gets this one's daemon lists
 	// (pruneLaunchdCache does nothing where its stamp is this version) without a firmware
 	// install, which the app no longer needs between builds.
-	if err := pruneLaunchdCache(*root); err != nil {
+	// The disabled overrides first, then the cache with iDroid's jobs in it: a step that
+	// fails leaves the next run to finish it.
+	if err := disableDaemons(filepath.Join(*root, "private/var/db/com.apple.xpc.launchd")); err != nil {
 		return err
 	}
-	if err := disableDaemons(filepath.Join(*root, "private/var/db/com.apple.xpc.launchd")); err != nil {
+	if err := pruneLaunchdCache(*root); err != nil {
 		return err
 	}
 	if err := ensureOwnJobs(*root); err != nil {
