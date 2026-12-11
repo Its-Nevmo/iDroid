@@ -314,11 +314,11 @@ final class Gpu {
      * files/gpu-trials'), off again by deleting the word or the file:
      * <ul>
      * <li>effects: Core Animation's luma boost and backdrop compute stay on (PR #8 turns them
-     *   off), and metal2vulkan reads a two-plane target's destination alpha as opaque
-     *   (IDROID_ALPHA_OPAQUE) rather than refuse the pipelines that read it.
-     * <li>raster-order: a colour read at the fragment's own pixel through an input attachment is
-     *   ordered against the same draw's earlier writes (IDROID_RASTER_ORDER, where the driver
-     *   offers VK_EXT_rasterization_order_attachment_access): the speckled rounded corners.
+     *   off). (IDROID_ALPHA_OPAQUE, which it also sets, no longer reaches metal2vulkan since
+     *   upstream #128 reads the alpha plane in place.)
+     * <li>raster-order: sets IDROID_RASTER_ORDER, which metal2vulkan no longer reads: raster
+     *   order is enabled wherever the driver reports it, and upstream #85 restarts a pass
+     *   between overlapping draws where it does not. Kept only so an old gpu-trials file parses.
      * </ul>
      * If a boot then stops at the Apple logo, delete the file and send files/gpu-host.log and
      * files/gpu/refused-air.
