@@ -333,6 +333,11 @@ final class Gpu {
         // with "fetch-restart" in files/guest-off (black edges on glass or text would point here).
         if (GuestFiles.isOff(new File(home, "root"), "fetch-restart"))
             b.environment().put("IDROID_FETCH_RESTART_EACH", "1");
+        // Trials of what upstream #85's ordering of those draws costs here, by word in
+        // files/gpu-trials: "fetch-no-restart", no restart before any of them; "fetch-no-split",
+        // each drawn whole rather than one triangle at a time.
+        if (trial(home, "fetch-no-restart")) b.environment().put("IDROID_FETCH_RESTART", "never");
+        if (trial(home, "fetch-no-split")) b.environment().put("IDROID_FETCH_SPLIT", "0");
         if (trial(home, "effects")) b.environment().put("IDROID_ALPHA_OPAQUE", "1");
         if (trial(home, "raster-order")) b.environment().put("IDROID_RASTER_ORDER", "1");
     }
@@ -353,6 +358,9 @@ final class Gpu {
      * <li>effects: Core Animation's luma boost and backdrop compute stay on (PR #8 turns them
      *   off). (IDROID_ALPHA_OPAQUE, which it also sets, no longer reaches metal2vulkan since
      *   upstream #128 reads the alpha plane in place.)
+     * <li>fetch-no-restart, fetch-no-split: glass and blur draws without upstream #85's pass
+     *   restart before them, or drawn whole rather than a triangle at a time; black or dark edges
+     *   on glass, text or rounded corners mean the word must go.
      * <li>compute-blur: Core Animation blurs with its compute kernels, not render passes (drops
      *   CA_DISABLE_COMPUTE_BLUR); backdrop-compute: the same for its backdrops (drops
      *   CA_DISABLE_BACKDROP_COMPUTE). For timing app open and close against the default; files/

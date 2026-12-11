@@ -1,0 +1,81 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 18:09:36 +0000
+Subject: [PATCH] iDroid fork: trials for framebuffer-fetch draws without
+ raster order
+
+On the Adreno 750 a device log of app launches (build b435c9b) shows the
+GPU busy up to 994 ms a second in backboardd, with 350-750 whole-pass
+restarts and 2,000-5,000 in-pass barriers a second left after 0024, from
+upstream #85's restart before the first split fetch draw after another
+draw and its one-triangle-at-a-time draws.
+
+Two opt-in trials, Android only, to measure what each costs and whether
+the device shows #85's black edges without it:
+- IDROID_FETCH_RESTART=never: no restart before any split fetch draw; the
+  in-pass barrier alone orders its reads.
+- IDROID_FETCH_SPLIT=0: a fetch draw is drawn whole after one in-pass
+  barrier, as before #85.
+
+Upstream-Status: Inappropriate [iDroid device trials]
+Signed-off-by: Claude <noreply@anthropic.com>
+---
+ .../src/render_encoder.rs                     | 31 +++++++++++++++++--
+ 1 file changed, 29 insertions(+), 2 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
+index 30d43a700600312ff0c93a00d26bf32d7cd45c9b..5f8705e7ad59a7916cab72db51996064d84fe00b 100644
+--- a/crates/metal2vulkan-runtime/src/render_encoder.rs
++++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
+@@ -2675,7 +2675,9 @@ impl RenderCommandEncoder {
+         if self.drew {
+             self.shadowed.iter_mut().for_each(Shadowed::barrier);
+         }
+-        if !idroid_fetch_restart_each() && (tail || !self.pass_drew_here()) {
++        if !idroid_fetch_restart_each()
++            && (tail || !self.pass_drew_here() || idroid_fetch_restart_never())
++        {
+             if self.drew {
+                 self.in_place_owed = true;
+             }
+@@ -3681,7 +3683,11 @@ impl RenderCommandEncoder {
+         // Restart before the list to store and reload the attachments. On Adreno 750 this
+         // avoids black edges on in-place reads, without copying attachments per triangle.
+         // Skip draws whose shaders can observe the split or whose results prevent it.
+-        let separate_fetch_triangles = self.own_inputs()
++        // iDroid: `IDROID_FETCH_SPLIT=0` (the app's gpu-trials word "fetch-no-split") draws such a
++        // draw whole after the one in-pass barrier, as before #85: a trial of what the
++        // per-triangle draws and barriers cost on the device.
++        let separate_fetch_triangles = idroid_fetch_split()
++            && self.own_inputs()
+             && !self.core.raster_order
+             && self.pass.samples == vk::SampleCountFlags::TYPE_1
+             && !self.results.has_segment()
+@@ -5437,6 +5443,27 @@ impl RenderCommandEncoder {
+     }
+ }
+ 
++/// iDroid: a trial (`IDROID_FETCH_RESTART=never`, the app's gpu-trials word "fetch-no-restart"):
++/// no restart before any split framebuffer-fetch draw, the in-pass barrier alone ordering its
++/// reads after every earlier draw of the rendering. Android only. Read once.
++fn idroid_fetch_restart_never() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| {
++        cfg!(target_os = "android")
++            && std::env::var("IDROID_FETCH_RESTART").as_deref() == Ok("never")
++    })
++}
++
++/// iDroid: whether a framebuffer-fetch draw is split one triangle at a time on a device without
++/// raster order (upstream #85): unless `IDROID_FETCH_SPLIT=0` on Android (the app's gpu-trials word
++/// "fetch-no-split"). Read once.
++fn idroid_fetch_split() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| {
++        !cfg!(target_os = "android") || std::env::var("IDROID_FETCH_SPLIT").as_deref() != Ok("0")
++    })
++}
++
+ /// iDroid: whether a framebuffer-fetch draw split one triangle at a time restarts the rendering
+ /// before it every time, as upstream #85 does (`RenderCommandEncoder::order_fetch_split`): off
+ /// Android, and on it where `IDROID_FETCH_RESTART_EACH=1` (the app's "fetch-restart" in
