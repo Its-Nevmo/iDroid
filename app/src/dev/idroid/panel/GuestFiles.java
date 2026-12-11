@@ -81,7 +81,8 @@ final class GuestFiles {
         File staging = new File(c.getFilesDir(), "camera-provider");
         if (copy(c, "assets/camera/", staging) == 0) return;
         try {
-            org.json.JSONObject lenses = CameraLink.capabilities(c);
+            // guest-off "ultrawide": no "Back Ultra Wide Camera" (the back camera at its widest zoom).
+            org.json.JSONObject lenses = CameraLink.capabilities(c, isOff(root, "ultrawide"));
             File inventory = new File(c.getFilesDir(), "camera-capabilities.json");
             android.util.AtomicFile file = new android.util.AtomicFile(inventory);
             FileOutputStream out = file.startWrite();
@@ -217,7 +218,7 @@ final class GuestFiles {
      * hostd (all of idroid-hostd: brightness, appearance, notifications, modes), one of its
      * modules by name (brightness, appearance, notifications), modes (silent switch, Low Power
      * Mode and Do Not Disturb, SystemModes and their modules), haptics (the speaker driver's
-     * haptic device and HapticLink), camera (upstream's camera provider, set up before boot), locale (Locales), framebuffer (shallowFramebuffer's file; not part of "all"),
+     * haptic device and HapticLink), camera (upstream's camera provider, set up before boot), ultrawide (the camera's "Back Ultra Wide Camera", the back camera at its widest zoom), locale (Locales), framebuffer (shallowFramebuffer's file; not part of "all"),
      * display-fence (the app waits for a frame's release fence itself, as before 2026-12-10;
      * DisplayLink), display-pace (frames to the screen as they come, not each on a vsync of its
      * own; DisplayLink), touch-unbuffered (touches gathered to Android's frame again; PanelView), qos

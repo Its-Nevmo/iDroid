@@ -197,6 +197,7 @@ Sys do_open(int64_t dirfd, uint64_t p, int dflags, int mode) {
   }
   if (!strcmp(host_path, "/dev/idroid-camera-stream")) return open_camera(lflags, 5);
   if (!strcmp(host_path, "/dev/idroid-camera-front-stream")) return open_camera(lflags, 7);
+  if (!strcmp(host_path, "/dev/idroid-camera-ultrawide-stream")) return open_camera(lflags, 6);
   if (!strcmp(host_path, hostlink::kAudioDevice)) return host(hostlink::audio_open(lflags & O_CLOEXEC));
   if (!strcmp(host_path, hostlink::kMicDevice)) return host(hostlink::mic_open(lflags & O_CLOEXEC));
   if (!strcmp(host_path, hostlink::kCameraDevice)) return host(hostlink::camera_open(lflags & O_CLOEXEC));
