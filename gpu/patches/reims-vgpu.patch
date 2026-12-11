@@ -1616,7 +1616,7 @@ index abf4d60f458caf63e727853331bf8da7fa6af9a9..a83f7298190bf72530b215ccd0dee39c
  pub use buffer::{KnownBlocks, RestoreFence, RtBuffer, import_known, pages_memory_kind};
  pub use command::RtCommandBuffer;
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
-index 449e4d6ed3f3620cac8ce76ace58951bd58c24b4..6805eeba1bbec13b6a19d45fc0c6582668c4da6c 100644
+index 449e4d6ed3f3620cac8ce76ace58951bd58c24b4..3c4ecf918a8205489aa74a6c0a58513bf356a492 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
 @@ -1744,7 +1744,7 @@ pub(super) fn import_pages(
@@ -1865,19 +1865,19 @@ index 449e4d6ed3f3620cac8ce76ace58951bd58c24b4..6805eeba1bbec13b6a19d45fc0c65826
      }
  }
  
-+/// iDroid: the first 16 textures made over a two-plane surface's planes, one line each at warn
-+/// (gpu-host.log): the descriptor against the surface it lies over, for Photos' grid, whose
-+/// thumbnails show squeezed on the GPU and cropped on the CPU.
++/// iDroid: the first 64 textures made over a two-plane surface's planes in this process, one
++/// line each on stderr (gpu-host.log), for Photos' grid, whose thumbnails show squeezed on the GPU
++/// and cropped on the CPU. stderr, not the `log` crate: its logger writes a warn line once per
++/// call site (`crate::core::logging`), which kept all but the first.
 +fn idroid_note_plane_texture(d: &TextureDesc, facts: &SurfaceFacts, planes: [(u64, u64); 2]) {
 +    static NOTED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-+    if NOTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 16 {
++    if NOTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 64 {
 +        return;
 +    }
 +    let os = facts.pixel_format.to_be_bytes();
-+    log::warn!(
-+        target: TARGET,
-+        "idroid: plane texture: format {} {}x{} type {} usage {:#x} swizzle {:?} over '{}' {}x{} \
-+         planes {}, luma at {} rows {}, chroma at {} rows {}",
++    eprintln!(
++        "reims-vgpu: idroid: plane texture: format {} {}x{} type {} usage {:#x} swizzle {:?} \
++         over '{}' {}x{} planes {}, luma at {} rows {}, chroma at {} rows {}",
 +        d.pixel_format,
 +        d.width,
 +        d.height,
