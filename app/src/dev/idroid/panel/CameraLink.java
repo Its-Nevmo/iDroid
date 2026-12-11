@@ -4,6 +4,8 @@ package dev.idroid.panel;
 
 import android.Manifest;
 import android.content.Context;
+import android.net.LocalSocket;
+import android.net.LocalSocketAddress;
 import android.content.pm.PackageManager;
 import android.graphics.ImageFormat;
 import android.hardware.camera2.CameraAccessException;
@@ -25,8 +27,6 @@ import android.util.Size;
 import java.io.DataInputStream;
 import java.io.IOException;
 import java.io.OutputStream;
-import java.net.InetSocketAddress;
-import java.net.Socket;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.Collections;
@@ -42,7 +42,8 @@ import java.util.Collections;
  */
 final class CameraLink {
     private static final String TAG = "iDroid";
-    static final int PORT = PanelLink.PORT + 3;
+    /** ikernel's listener: a private socket beside the panel's (tiann/iDroid#144). */
+    private final java.io.File path;
     private static final int CONTROL = 0x43434449;  // 'IDCC'
     private static final int FRAME = 0x46434449;    // 'IDCF'
     private static final int LENS = 0x5a434449;     // 'IDCZ': zoom and focus point
@@ -55,13 +56,14 @@ final class CameraLink {
     private final Context context;
     private final Runnable ask;
     private volatile boolean running = true;
-    private volatile Socket socket;
+    private volatile LocalSocket socket;
     private Thread thread;
     private boolean asked;
 
     /** {@code ask} requests the CAMERA permission; it is run at most once, on the link's thread. */
     CameraLink(Context context, Runnable ask) {
         this.context = context.getApplicationContext();
+        path = new java.io.File(Kernel.home(this.context), "camera.sock");
         this.ask = ask;
     }
 
@@ -76,7 +78,7 @@ final class CameraLink {
 
     void stop() {
         running = false;
-        Socket s = socket;
+        LocalSocket s = socket;
         if (s != null) {
             try { s.close(); } catch (IOException ignored) { }
         }
@@ -86,9 +88,8 @@ final class CameraLink {
     private void run() {
         while (running) {
             Capture capture = null;
-            try (Socket s = new Socket()) {
-                s.connect(new InetSocketAddress("127.0.0.1", PORT), 1000);
-                s.setTcpNoDelay(true);
+            try (LocalSocket s = new LocalSocket()) {
+                s.connect(new LocalSocketAddress(path.getPath(), LocalSocketAddress.Namespace.FILESYSTEM));
                 socket = s;
                 DataInputStream in = new DataInputStream(s.getInputStream());
                 byte[] message = new byte[24];

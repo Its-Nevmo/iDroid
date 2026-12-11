@@ -68,7 +68,7 @@ public final class MainActivity extends Activity {
         if (android.os.Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
 
         panel = new PanelView(this);
-        link = new PanelLink(panel);
+        link = new PanelLink(this, panel);
         panel.setLink(link);
         homeReady = new HomeReady(this, panel);
         location = new Location(this);
@@ -240,7 +240,7 @@ public final class MainActivity extends Activity {
     protected void onStart() {
         super.onStart();
         final android.content.Context app = getApplicationContext();
-        new Thread(() -> {  // (it looks for a running system over the network first)
+        new Thread(() -> {  // (it looks for a running system over the panel socket first)
             boolean first = Setup.firstBoot(app);  // before the boot: it makes what tells
             Kernel.State state = Kernel.boot(app);
             homeReady.start();  // after the boot: a new one has removed what the last said
@@ -254,7 +254,7 @@ public final class MainActivity extends Activity {
         motion.start(this, link);  // the accelerometer and gyroscope, to iOS
         sound = NowPlaying.takeBack();  // the speaker's link, if iOS played on while the app was away
         if (sound == null) {
-            sound = new AudioLink();
+            sound = new AudioLink(this);
             sound.start();
         }
         mic = new MicLink(this);  // records only while iOS takes input, and only if permitted
@@ -368,7 +368,7 @@ public final class MainActivity extends Activity {
         link.stop();
         volUpHeld = volDownHeld = chord = iosVolUp = iosVolDown = false;  // the new link's server has none down
         homeReady.stop();
-        link = new PanelLink(panel);
+        link = new PanelLink(this, panel);
         panel.setLink(link);
         super.onStop();
     }

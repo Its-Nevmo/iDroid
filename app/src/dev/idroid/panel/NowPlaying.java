@@ -155,7 +155,7 @@ final class NowPlaying implements HostBridge.Handler {
             kept.stop();
             kept = null;
         } else if (playing && away && kept == null) {  // played again from Android's controls
-            kept = new AudioLink();
+            kept = new AudioLink(context);
             kept.start();
         }
         NotificationManager nm = context.getSystemService(NotificationManager.class);

@@ -117,7 +117,7 @@ final class Alarms implements HostBridge.Handler {
             new Thread(() -> {
                 try {
                     if (off(c)) return;
-                    if (ACTION.equals(intent.getAction()) && !Kernel.running()) {
+                    if (ACTION.equals(intent.getAction()) && !Kernel.running(c)) {
                         String title = intent.getStringExtra("title");
                         if (title == null || title.isEmpty()) {
                             String[] due = next(c, System.currentTimeMillis() - kLate);

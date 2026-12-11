@@ -3,14 +3,17 @@
 package dev.idroid.panel;
 
 import android.content.Context;
+import android.net.LocalSocket;
+import android.net.LocalSocketAddress;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.util.Log;
 
+import java.io.DataInputStream;
 import java.io.File;
 import java.io.IOException;
-import java.net.InetSocketAddress;
-import java.net.Socket;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 
 /**
  * iOS on this device: ikernel (the native library libikernel.so of this package, an
@@ -50,7 +53,7 @@ final class Kernel {
     static synchronized State boot(Context c) {
         if (!hasFirmware(c)) return State.NO_FIRMWARE;
         if (process != null && process.isAlive()) return State.RUNNING;
-        if (panelAnswers()) return State.RUNNING;
+        if (panelAnswers(c)) return State.RUNNING;
         killAll();  // what is left of a boot that no longer serves the panel
         File home = home(c);
         HomeReady.forget(c);  // the new system says again when its Home Screen is up
@@ -59,6 +62,12 @@ final class Kernel {
         cmd.add(ikernel);
         cmd.add("--root");
         cmd.add(new File(home, "root").getPath());
+        cmd.add("--panel-port");
+        cmd.add("0");
+        cmd.add("--panel-socket");
+        cmd.add(PanelLink.socketPath(c).getPath());
+        cmd.add("--audio-socket");
+        cmd.add(AudioLink.socketPath(c).getPath());
         cmd.add("--battery-socket");
         cmd.add(BatteryLink.socketPath(c).getPath());
         cmd.add("--wifi-socket");
@@ -167,11 +176,11 @@ final class Kernel {
     }
 
     /** Whether iOS runs, started by this app process or an earlier one. Not on the main thread. */
-    static boolean running() {
+    static boolean running(Context c) {
         synchronized (Kernel.class) {
             if (process != null && process.isAlive()) return true;
         }
-        return panelAnswers();
+        return panelAnswers(c);
     }
 
     /** Called (on no particular thread) when iOS has shut itself down: Power Off in iOS. */
@@ -222,35 +231,34 @@ final class Kernel {
     }
 
     /**
-     * Whether a panel answers at the port. A panel says its power state as soon as it is
-     * connected (kernel/hostlink.cpp); a socket that accepts and stays silent is not one —
-     * a foreign listener (#114), or a copy of the port a guest process kept after the
-     * process that served it ended.
+     * Whether a panel answers at the app's private socket (files/panel.sock, tiann/iDroid#144):
+     * one served by this app's uid that says its power state as soon as it is connected
+     * (kernel/hostlink.cpp). A socket that accepts and stays silent past the timeout is taken
+     * for a slow panel, so a live guest is not ended for a probe that was too quick (#160).
      */
-    private static boolean panelAnswers() {
-        try (Socket s = new Socket()) {
+    private static boolean panelAnswers(Context c) {
+        File path = PanelLink.socketPath(c);
+        if (!path.exists()) return false;
+        try (LocalSocket s = new LocalSocket()) {
             try {
-                s.connect(new InetSocketAddress("127.0.0.1", PanelLink.PORT), 300);
-            } catch (java.net.SocketTimeoutException e) {
-                // A listener that did not take the connection in time (a busy one): taken
-                // for a panel, so a live guest is not ended for a slow probe.
-                return true;
+                s.connect(new LocalSocketAddress(path.getPath(), LocalSocketAddress.Namespace.FILESYSTEM));
             } catch (IOException e) {
                 return false;  // nothing listens
             }
+            if (s.getPeerCredentials().getUid() != android.os.Process.myUid()) return false;
             s.setSoTimeout(500);
-            byte[] h = new byte[16];
+            byte[] header = new byte[16];
+            long asked = android.os.SystemClock.uptimeMillis();
             try {
-                new java.io.DataInputStream(s.getInputStream()).readFully(h);
-            } catch (java.net.SocketTimeoutException e) {
-                // It accepted and is slow to speak: taken for a panel, so a live guest is
-                // not ended for a probe that was too quick.
-                return true;
+                new DataInputStream(s.getInputStream()).readFully(header);
             } catch (IOException e) {
-                return false;  // accepted and closed: not a panel
+                // A local socket's read timeout is an IOException (EAGAIN), not a
+                // SocketTimeoutException: one that came after the timeout is a busy panel;
+                // an earlier one is a close, not a panel.
+                return android.os.SystemClock.uptimeMillis() - asked >= 450;
             }
-            int magic = java.nio.ByteBuffer.wrap(h).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt();
-            return magic == 0x57504449  /* 'IDPW' */ || magic == 0x42464449  /* 'IDFB' */;
+            int magic = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN).getInt(0);
+            return magic == PanelLink.POWER || magic == PanelLink.FRAME;
         } catch (IOException e) {
             return false;
         }

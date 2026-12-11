@@ -3,6 +3,8 @@
 package dev.idroid.panel;
 
 import android.content.Context;
+import android.net.LocalSocket;
+import android.net.LocalSocketAddress;
 import android.os.SystemClock;
 import android.os.VibrationAttributes;
 import android.os.VibrationEffect;
@@ -11,8 +13,6 @@ import android.os.VibratorManager;
 
 import java.io.DataInputStream;
 import java.io.IOException;
-import java.net.InetSocketAddress;
-import java.net.Socket;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
@@ -25,20 +25,22 @@ import java.nio.ByteOrder;
  * as long as it runs.
  */
 final class HapticLink {
-    static final int PORT = PanelLink.PORT + 4;
+    /** ikernel's listener: a private socket beside the panel's (tiann/iDroid#144). */
+    private final java.io.File path;
     private static final int MAGIC = 0x50484449;  // 'IDHP'
     private static final long SLACK_MS = 30;     // how far a vibration runs past its record
     private static final int AMPLITUDE_STEP = 24;  // a change in strength worth a new vibration
 
     private final Vibrator vibrator;
     private volatile boolean running = true;
-    private volatile Socket socket;
+    private volatile LocalSocket socket;
     private Thread thread;
     private long until;     // when the vibration running now ends (uptime ms); 0: none
     private int amplitude;  // its strength
 
     HapticLink(Context context) {
         Context c = context.getApplicationContext();
+        path = new java.io.File(Kernel.home(c), "haptic.sock");
         if (android.os.Build.VERSION.SDK_INT >= 31) {
             VibratorManager m = c.getSystemService(VibratorManager.class);
             vibrator = m != null ? m.getDefaultVibrator() : null;
@@ -55,7 +57,7 @@ final class HapticLink {
 
     void stop() {
         running = false;
-        Socket s = socket;
+        LocalSocket s = socket;
         if (s != null) {
             try { s.close(); } catch (IOException ignored) { }
         }
@@ -66,9 +68,8 @@ final class HapticLink {
     private void run() {
         byte[] record = new byte[16];
         while (running) {
-            try (Socket s = new Socket()) {
-                s.connect(new InetSocketAddress("127.0.0.1", PORT), 1000);
-                s.setTcpNoDelay(true);
+            try (LocalSocket s = new LocalSocket()) {
+                s.connect(new LocalSocketAddress(path.getPath(), LocalSocketAddress.Namespace.FILESYSTEM));
                 socket = s;
                 DataInputStream in = new DataInputStream(s.getInputStream());
                 while (running) {

@@ -4,6 +4,8 @@ package dev.idroid.panel;
 
 import android.Manifest;
 import android.content.Context;
+import android.net.LocalSocket;
+import android.net.LocalSocketAddress;
 import android.content.pm.PackageManager;
 import android.media.AudioFormat;
 import android.media.AudioRecord;
@@ -12,8 +14,6 @@ import android.media.MediaRecorder;
 import java.io.DataInputStream;
 import java.io.IOException;
 import java.io.OutputStream;
-import java.net.InetSocketAddress;
-import java.net.Socket;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
@@ -25,18 +25,20 @@ import java.nio.ByteOrder;
  * it runs.
  */
 final class MicLink {
-    static final int PORT = PanelLink.PORT + 2;
+    /** ikernel's listener: a private socket beside the panel's (tiann/iDroid#144). */
+    private final java.io.File path;
     private static final int CONTROL = 0x434D4449;  // 'IDMC'
     private static final int RATE = 48000;          // kMicRate, kMicChannels: 48 kHz stereo
     private static final int CHUNK = RATE / 100;    // frames sent at a time: 10 ms
 
     private final Context context;
     private volatile boolean running = true;
-    private volatile Socket socket;
+    private volatile LocalSocket socket;
     private Thread thread;
 
     MicLink(Context context) {
         this.context = context.getApplicationContext();
+        path = new java.io.File(Kernel.home(this.context), "mic.sock");
     }
 
     static boolean permitted(Context c) {
@@ -50,7 +52,7 @@ final class MicLink {
 
     void stop() {
         running = false;
-        Socket s = socket;
+        LocalSocket s = socket;
         if (s != null) {
             try { s.close(); } catch (IOException ignored) { }
         }
@@ -60,9 +62,8 @@ final class MicLink {
     private void run() {
         while (running) {
             Recorder recorder = null;
-            try (Socket s = new Socket()) {
-                s.connect(new InetSocketAddress("127.0.0.1", PORT), 1000);
-                s.setTcpNoDelay(true);
+            try (LocalSocket s = new LocalSocket()) {
+                s.connect(new LocalSocketAddress(path.getPath(), LocalSocketAddress.Namespace.FILESYSTEM));
                 socket = s;
                 DataInputStream in = new DataInputStream(s.getInputStream());
                 byte[] message = new byte[8];
