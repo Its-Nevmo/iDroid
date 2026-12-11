@@ -21,6 +21,7 @@
 #include "path.h"
 #include "proc.h"
 #include "shm.h"
+#include "signals.h"
 #include "vm.h"
 
 namespace idroid::memobj {
@@ -408,6 +409,7 @@ bool writable_cow_range(uint64_t addr, uint64_t end) {
 constexpr int kKernInvalidAddress = 1;
 constexpr int kKernProtectionFailure = 2;
 constexpr int kKernResourceShortage = 6;
+constexpr int kKernNoAccess = 8;
 
 // kSnapshot: one private mapping, readable and writable, covers the destination, which a
 // CoW snapshot may replace. kBytes: the bytes are copied into the mappings that are there.
@@ -519,36 +521,6 @@ int write_guest_bytes(uint64_t dst, const void* from, uint64_t size) {
   return 0;
 }
 
-alignas(64) const uint8_t g_zero_page[vm::kPage] = {};
-
-// How many of the guest pages [addr, addr + npages) can be written, counted from the first up
-// to one that cannot: a zero byte is stored to each, without faulting the host. For memory
-// that is to be zeroed anyway.
-constexpr uint64_t kZeroBatch = 256;
-uint64_t writable_pages(uint64_t addr, uint64_t npages) {
-  const pid_t self = getpid();
-  uint64_t done = 0;
-  int retries = 0;
-  while (done < npages) {
-    struct iovec target[kZeroBatch];
-    const uint64_t n = std::min(npages - done, kZeroBatch);
-    for (uint64_t i = 0; i < n; ++i)
-      target[i] = {reinterpret_cast<void*>(addr + (done + i) * vm::kPage), 1};
-    struct iovec source{const_cast<uint8_t*>(g_zero_page), n};
-    ssize_t got = process_vm_readv(self, target, n, &source, 1, 0);
-    if (got > 0) {
-      done += static_cast<uint64_t>(got);
-      retries = 0;
-      continue;
-    }
-    // As in write_guest_bytes: a write the guest's own store would have waited for.
-    const uint64_t at = addr + done * vm::kPage;
-    if (retries++ < 3 && (prepare_write(at, (npages - done) * vm::kPage) || vm::write_held(at))) continue;
-    break;
-  }
-  return done;
-}
-
 // Whether a store to every page of [addr, addr + len) would succeed now, asked of the host
 // without storing anything: it faults the pages in for writing (Linux 5.14), which changes
 // no byte and needs no read access. False where the host cannot say (an older kernel), or a
@@ -561,6 +533,74 @@ bool writable_now(uint64_t addr, uint64_t len) {
   const bool ok = madvise(reinterpret_cast<void*>(lo), hi - lo, kMadvPopulateWrite) == 0;
   errno = saved_errno;
   return ok;
+}
+
+// Whether a store at addr would succeed now: the word there is put back as it is, in one step
+// with reading it, so no byte changes and another thread's store is not undone. A write that
+// on_write_fault or make_shareable's wait answers is one that succeeds.
+bool can_store(uint64_t addr) {
+  auto* word = reinterpret_cast<uint32_t*>(addr);
+  uint32_t seen = 0;
+  for (int faults = 0;;) {
+    const int r = idroid_guest_cas32(word, &seen, seen);
+    if (r > 0) return true;
+    // Once more: another thread may have made it writable right before our fault was looked at.
+    if (r < 0 && ++faults >= 2) return false;
+  }
+}
+
+// The first byte of [lo, hi) that is in a copy nobody has written to yet; hi if none is.
+uint64_t unwritten_copy(uint64_t lo, uint64_t hi) {
+  if (g_cow_count.load(std::memory_order_relaxed) == 0) return hi;
+  LocalGuard lg;
+  for (int i = 0; i < g_local_used; ++i) {
+    const LocalMap& m = g_local[i];
+    if (m.cow_ro && (m.orig_prot & PROT_WRITE) && m.lo < hi && m.hi > lo) hi = std::max(m.lo, lo);
+  }
+  return hi;
+}
+
+// Why XNU does not zero the mapping at addr (a kern_return_t), or 0 if it does: it leaves a
+// file as it is, whether the mapping is shared with it or private.
+int zero_refusal(uint64_t addr, int prot, bool shared, const char* path) {
+  if (!(logical_prot(addr, prot) & PROT_WRITE)) return mapping_access_failure(addr, prot);
+  while (*path == ' ') ++path;
+  if (*path != '/') return 0;  // anonymous
+  // What is a file on the host only: shared anonymous memory, memory mapped twice, surfaces,
+  // shared memory objects and memory entries (a copy too, once it is written to).
+  if (!strncmp(path, "/dev/", 5) || !strncmp(path, "/memfd:", 7) || !strncmp(path, "/dmabuf", 7) ||
+      strstr(path, "/.ikernel-shm/"))
+    return 0;
+  return shared ? kKernProtectionFailure : kKernNoAccess;
+}
+
+int zero_refused_at(uint64_t addr) {
+  MapInfo mi;
+  if (!map_info(addr, &mi)) return kKernInvalidAddress;
+  const int kr = zero_refusal(addr, mi.prot, mi.shared, mi.path);
+  return kr ? kr : kKernInvalidAddress;  // writable, and past the end of what it maps
+}
+
+// zero() for the writable pages [lo, hi) of whatever mappings are there, in order: each is
+// written over, up to the first that is not to be zeroed.
+int zero_mappings(uint64_t lo, uint64_t hi) {
+  static const uint8_t zeroes[vm::kPage] = {};
+  uint64_t at = lo;
+  int kr = kKernInvalidAddress;
+  visit_maps(lo, [&](uint64_t map_lo, uint64_t map_hi, uint64_t, int prot, bool shared, const char* path) {
+    kr = map_lo > at ? kKernInvalidAddress : zero_refusal(at, prot, shared, path);
+    const uint64_t end = std::min(map_hi, hi);
+    while (!kr && at < end) {
+      const uint64_t n = std::min(vm::round_down(at) + vm::kPage, end) - at;
+      // All of the guest page or none of it: what it maps may end inside.
+      for (uint64_t o = 0; !kr && o < n; o += kHostPage)
+        if (!can_store(at + o)) kr = kKernInvalidAddress;
+      if (!kr) kr = write_guest_bytes(at, zeroes, n);
+      at += n;
+    }
+    return !kr && at < hi;
+  });
+  return kr;
 }
 
 // Copies through a staging buffer: the whole source is read before any destination byte is
@@ -773,23 +813,21 @@ int logical_prot(uint64_t addr, int host_prot) {
 }
 
 int zero(uint64_t addr, uint64_t size) {
-  prepare_write(addr, size);
-  for (uint64_t off = 0; off < size;) {
-    const uint64_t at = addr + off;
-    const uint64_t want = std::min((size - off) / vm::kPage, kZeroBatch);
-    const uint64_t len = writable_pages(at, want) * vm::kPage;
-    if (len) {
-      void* p = reinterpret_cast<void*>(at);
-      // Private anonymous memory gives its pages back and reads as zeroes. The host refuses
-      // MADV_FREE on any other memory, which would read as its file has it (a CoW snapshot,
-      // memory make_shareable moved into one, the guest's own files): that is written over.
-      if (madvise(p, len, MADV_FREE) != 0 || madvise(p, len, MADV_DONTNEED) != 0) {
-        for (uint64_t o = 0; o < len; o += vm::kPage)
-          if (int kr = write_guest_bytes(at + o, g_zero_page, vm::kPage)) return kr;
-      }
-    }
-    if (len < want * vm::kPage) return write_fault_reason(at + len);
-    off += len;
+  // In steps: can_store brings memory in that nobody touched yet, and the step gives it back.
+  constexpr uint64_t kStep = 256 * vm::kPage;
+  const uint64_t end = addr + size;
+  for (uint64_t at = addr; at < end;) {
+    const uint64_t stop = std::min(end, at + kStep);
+    const uint64_t copy = unwritten_copy(at, stop);
+    uint64_t good = at;
+    while (good < copy && can_store(good)) good += vm::kPage;
+    // Private anonymous memory gives its pages back and reads as zeroes. The host refuses
+    // MADV_FREE on any other, changing nothing of it: what that is decides.
+    if (good > at && (madvise(reinterpret_cast<void*>(at), good - at, MADV_FREE) != 0 ||
+                      madvise(reinterpret_cast<void*>(at), good - at, MADV_DONTNEED) != 0))
+      if (int kr = zero_mappings(at, good)) return kr;
+    if (good < stop) return good == copy ? kKernNoAccess : zero_refused_at(good);
+    at = good;
   }
   return 0;
 }

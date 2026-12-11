@@ -1356,10 +1356,9 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       return Sys::ok();
     }
     case B_madvise: {
-      // MADV_ZERO (11): every guest page the range touches reads as zeroes afterwards. A page
-      // that cannot be written ends it, with EPERM where one is mapped and EINVAL where none
-      // is. WebKit asks whether the kernel knows this advice by giving it for a page it mapped
-      // PROT_NONE, and malloc and WebKit clear the memory themselves where it fails.
+      // MADV_ZERO (11): every guest page the range touches reads as zeroes afterwards, or the
+      // call fails and malloc and WebKit clear the memory themselves. WebKit asks whether the
+      // kernel knows this advice by giving it for a page it mapped PROT_NONE.
       if (a[2] == 11 && a[1]) {
         if (!vm::range_in_guest(a[0], a[1])) return Sys::fail(d::EINVAL_);
         const uint64_t lo = vm::round_down(a[0]);
@@ -1367,6 +1366,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           case 0: break;
           case 2: return Sys::fail(d::EPERM_);    // KERN_PROTECTION_FAILURE
           case 6: return Sys::fail(d::ENOMEM_);   // KERN_RESOURCE_SHORTAGE
+          case 8: return Sys::fail(d::ENOTSUP_);  // KERN_NO_ACCESS
           default: return Sys::fail(d::EINVAL_);  // KERN_INVALID_ADDRESS
         }
       }

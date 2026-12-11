@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // madvise(MADV_ZERO): which pages read as zeroes afterwards, and what it answers, and leaves
-// alone, where a page cannot be written. WebKit's allocators ask whether the kernel knows this
-// advice by giving it for a page they mapped PROT_NONE.
+// alone, where a page cannot be written, is a file's, or is a copy's that is still shared with
+// what it was copied from. WebKit's allocators ask whether the kernel knows this advice by
+// giving it for a page they mapped PROT_NONE.
 #include <errno.h>
+#include <fcntl.h>
 #include <mach/mach.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 
@@ -49,6 +52,35 @@ static const char* look(const char* m, size_t pages, const char* unreadable) {
   }
   s[pages] = 0;
   return s;
+}
+
+// How many of the first pages are all as look() says.
+static size_t run(const char* m, size_t pages, char what) {
+  size_t n = 0;
+  while (n < pages && look(m + n * page, 1, NULL)[0] == what) ++n;
+  return n;
+}
+
+// A file of `bytes`, its pages as fill() leaves them, and how many of those bytes are still there.
+static int file_of(size_t bytes) {
+  char name[] = "/tmp/idroid-abi-madvise.XXXXXX";
+  int fd = mkstemp(name);
+  unlink(name);
+  char* b = malloc(page);
+  memset(b, 5, page);
+  b[0] = 0;
+  for (size_t at = 0; at < bytes; at += page) pwrite(fd, b, bytes - at < page ? bytes - at : page, (off_t)at);
+  free(b);
+  return fd;
+}
+
+static size_t kept(int fd, size_t bytes) {
+  char* b = calloc(1, bytes);
+  size_t n = 0;
+  if (pread(fd, b, bytes, 0) == (ssize_t)bytes)
+    for (size_t i = 0; i < bytes; ++i) n += b[i] == 5;
+  free(b);
+  return n;
 }
 
 #define ZERO(key, addr, len, m, pages, unreadable)                                   \
@@ -131,7 +163,16 @@ int main(void) {
   ZERO("mapped twice", w, 3 * page, w, 4, NULL);
   REC("mapped twice, the other mapping", "kr=%d pages %s", kr, kr ? "" : look((char*)twice, 4, NULL));
 
-  // More than one request's worth of pages, the last but one not writable.
+  shm_unlink("/idroid-abi-madvise");
+  int fd = shm_open("/idroid-abi-madvise", O_RDWR | O_CREAT | O_EXCL, 0600);
+  shm_unlink("/idroid-abi-madvise");
+  ftruncate(fd, (off_t)(2 * page));
+  s = mmap(NULL, 2 * page, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+  fill(s, 2);
+  ZERO("a shared memory object", s, page, s, 2, NULL);
+  close(fd);
+
+  // Many pages, the last but one not writable.
   enum { kMany = 600 };
   char* b = map(kMany, MAP_PRIVATE);
   fill(b, kMany);
@@ -139,23 +180,69 @@ int main(void) {
   errno = 0;
   r = madvise(b, kMany * page, MADV_ZERO);
   e = r ? errno : 0;
-  size_t clear = 0;
-  while (clear < kMany && look(b + clear * page, 1, NULL)[0] == '0') ++clear;
-  REC("600 pages, the last but one read only", "r=%d errno=%d zeroed %zu", r, e, clear);
+  REC("600 pages, the last but one read only", "r=%d errno=%d zeroed %zu", r, e, run(b, kMany, '0'));
 
-  // A copy of memory, which the kernel may refuse to zero. If it does not, it is zeroes.
+  // Files: one shorter than a page (its mapping is not read past the end), and the page after.
+  enum { kShort = 4096 };
+  fd = file_of(kShort);
+  for (int shared = 0; shared < 2; ++shared) {
+    char key[64];
+    char* f = mmap(NULL, 2 * page, PROT_READ | PROT_WRITE, shared ? MAP_SHARED : MAP_PRIVATE, fd, 0);
+    const char* how = shared ? "shared" : "private";
+    errno = 0;
+    r = madvise(f, page, MADV_ZERO);
+    e = r ? errno : 0;
+    size_t seen = 0;
+    for (size_t i = 0; i < kShort; ++i) seen += f[i] == 5;
+    snprintf(key, sizeof key, "a short file, %s", how);
+    REC(key, "r=%d errno=%d mapping %zu file %zu", r, e, seen, kept(fd, kShort));
+    errno = 0;
+    r = madvise(f + page, page, MADV_ZERO);
+    snprintf(key, sizeof key, "past the file's end, %s", how);
+    REC(key, "r=%d errno=%d", r, r ? errno : 0);
+    mprotect(f, page, PROT_READ);
+    errno = 0;
+    r = madvise(f, page, MADV_ZERO);
+    snprintf(key, sizeof key, "a short file, %s, read only", how);
+    REC(key, "r=%d errno=%d file %zu", r, r ? errno : 0, kept(fd, kShort));
+  }
+  close(fd);
+
+  // A file's page between two that are not.
+  fd = file_of(page);
+  char* a = map(3, MAP_PRIVATE);
+  fill(a, 3);
+  mmap(a + page, page, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0);
+  ZERO("the second of three a shared file", a, 3 * page, a, 3, NULL);
+  mmap(a + page, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_FIXED, fd, 0);
+  fill(a, 2);
+  ZERO("the second of three a private file", a, 3 * page, a, 3, NULL);
+  REC("the file after both", "%d", kept(fd, page) == page - 1);
+  close(fd);
+
+  // Copies: of one page, and one large enough to share its pages until they are written.
   enum { kCopy = 64 };
   char* from = map(kCopy, MAP_PRIVATE);
   char* to = map(kCopy, MAP_PRIVATE);
   fill(from, kCopy);
-  kr = mach_vm_copy(mach_task_self(), (uint64_t)from, kCopy * page, (uint64_t)to);
+  kr = mach_vm_copy(mach_task_self(), (uint64_t)from, page, (uint64_t)to);
+  ZERO("a copy of one page", to, page, to, 1, NULL);
+  kr |= mach_vm_copy(mach_task_self(), (uint64_t)from, kCopy * page, (uint64_t)to);
+  REC("copies", "kr=%d", kr);
+  errno = 0;
   r = madvise(to, kCopy * page, MADV_ZERO);
-  clear = 0;
-  while (clear < kCopy && look(to + clear * page, 1, NULL)[0] == '0') ++clear;
-  REC("a copy, zeroed or refused", "kr=%d %s", kr, r || clear == kCopy ? "yes" : "no");
-  clear = 0;
-  while (clear < kCopy && look(from + clear * page, 1, NULL)[0] == '5') ++clear;
-  REC("a copy, what it was made of", "pages left %zu", clear);
+  e = r ? errno : 0;
+  REC("a copy of 64 pages", "r=%d errno=%d pages left %zu", r, e, run(to, kCopy, '5'));
+  errno = 0;
+  r = madvise(from, kCopy * page, MADV_ZERO);
+  e = r ? errno : 0;
+  REC("what it was copied from", "r=%d errno=%d pages left %zu", r, e, run(from, kCopy, '5'));
+  fill(to, kCopy);
+  errno = 0;
+  r = madvise(to, kCopy * page, MADV_ZERO);
+  e = r ? errno : 0;
+  REC("the copy, written all over", "r=%d errno=%d zeroed %zu", r, e, run(to, kCopy, '0'));
+  REC("what it was copied from, after", "pages left %zu", run(from, kCopy, '5'));
   ABI_END();
   return 0;
 }

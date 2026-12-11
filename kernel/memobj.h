@@ -37,9 +37,10 @@ int remap(uint64_t* addr, uint64_t size, uint64_t mask, uint32_t flags, uint64_t
 int vm_copy(uint64_t src, uint64_t size, uint64_t dst);
 
 // madvise(MADV_ZERO) within this task: the whole guest pages [addr, addr + size) read as zeroes
-// after, and whatever the memory is, ikernel does not fault on it. At a page that cannot be
-// written it ends with the reason (a kern_return_t): those before it are zeroed, it and those
-// after it are left as they were.
+// after. Whatever the memory is, ikernel does not fault on it. It ends at a page that XNU does
+// not zero, with the reason (a kern_return_t): one that cannot be written (1 if nothing is
+// mapped there, else 2), one of a file (2 if shared, 8 if private), or of a copy not written to
+// yet (8). The pages before it are zeroed, it and those after it are left as they were.
 int zero(uint64_t addr, uint64_t size);
 
 // Async-signal-safe SIGSEGV (SEGV_ACCERR) handler hook: if `addr` lies in a write-protected
