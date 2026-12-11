@@ -286,6 +286,62 @@ index 2264105428cc67bdf82334234e35f8d3346d1af3..bf77dc825edb0009e4c3c35015bf8870
      /// A render pass ended with no attachment to move home: the barrier that orders it before
      /// later commands is owed, recorded first by the segment's next command, reaching every later
      /// command, or paid by the segment's end barrier where none follows. A command buffer that
+diff --git a/crates/metal2vulkan-runtime/src/counters.rs b/crates/metal2vulkan-runtime/src/counters.rs
+index 81e3b176cfbbc3e26445361a08f094fc578173b2..fc1d1f721062da7bc6c944c565155a7555d31792 100644
+--- a/crates/metal2vulkan-runtime/src/counters.rs
++++ b/crates/metal2vulkan-runtime/src/counters.rs
+@@ -380,6 +380,8 @@ pub(crate) enum Metric {
+     SampleInterpolatingStates,
+     /// [`Metrics::rendering_interrupts`].
+     RenderingInterrupts,
++    /// [`Metrics::fetch_restarts_skipped`].
++    FetchRestartsSkipped,
+     /// [`Metrics::mesh_threadgroups_past_device`].
+     MeshThreadgroupsPastDevice,
+     /// [`Metrics::mesh_draws_launched`].
+@@ -483,6 +485,7 @@ const METRIC_ORDER: [Metric; METRICS] = [
+     Metric::SampleCopies,
+     Metric::SampleInterpolatingStates,
+     Metric::RenderingInterrupts,
++    Metric::FetchRestartsSkipped,
+     Metric::MeshThreadgroupsPastDevice,
+     Metric::MeshDrawsLaunched,
+     Metric::MeshObjectGridsWhole,
+@@ -1040,6 +1043,7 @@ struct Atomics {
+     sample_copies: AtomicU64,
+     sample_interpolating_states: AtomicU64,
+     rendering_interrupts: AtomicU64,
++    fetch_restarts_skipped: AtomicU64,
+     mesh_threadgroups_past_device: AtomicU64,
+     mesh_draws_launched: AtomicU64,
+     mesh_object_grids_whole: AtomicU64,
+@@ -1282,6 +1286,7 @@ impl Counters {
+             Metric::SampleCopies => &a.sample_copies,
+             Metric::SampleInterpolatingStates => &a.sample_interpolating_states,
+             Metric::RenderingInterrupts => &a.rendering_interrupts,
++            Metric::FetchRestartsSkipped => &a.fetch_restarts_skipped,
+             Metric::MeshThreadgroupsPastDevice => &a.mesh_threadgroups_past_device,
+             Metric::MeshDrawsLaunched => &a.mesh_draws_launched,
+             Metric::MeshObjectGridsWhole => &a.mesh_object_grids_whole,
+@@ -2538,6 +2543,7 @@ impl Counters {
+             sample_copies: a.sample_copies.load(Relaxed),
+             sample_interpolating_states: a.sample_interpolating_states.load(Relaxed),
+             rendering_interrupts: a.rendering_interrupts.load(Relaxed),
++            fetch_restarts_skipped: a.fetch_restarts_skipped.load(Relaxed),
+             mesh_threadgroups_past_device: a.mesh_threadgroups_past_device.load(Relaxed),
+             mesh_draws_launched: a.mesh_draws_launched.load(Relaxed),
+             mesh_object_grids_whole: a.mesh_object_grids_whole.load(Relaxed),
+@@ -4038,6 +4044,10 @@ pub struct Metrics {
+     /// moves of attachments to the feedback layout or of heap textures, and an execution's count
+     /// kernel. No Metal counterpart: a Metal render encoder is one pass.
+     pub rendering_interrupts: u64,
++    /// iDroid: restarts before a framebuffer-fetch draw split one triangle at a time that the
++    /// encoder did not make, its rendering instance having drawn nothing yet or its last draw being
++    /// such a split draw (`crate::render_encoder`). No Metal counterpart.
++    pub fetch_restarts_skipped: u64,
+     /// Mesh draws refused because an object or mesh threadgroup was within Metal's maximum for its
+     /// stage and past the state's on this device, which the stage's Vulkan limits hold
+     /// ([`Limit::MeshThreadgroupThreads`](crate::Limit::MeshThreadgroupThreads)): draws the guest
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
 index cc3ef217f452a6231bc22eb9ac84eece2722c4b7..e670c88f60a0c7c50a839db45caa7600249a8a75 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
@@ -1465,10 +1521,10 @@ index 63b1cdd6a74d4c71449f439f00995abbffec951f..f311078d2acaebac5c93ac2c476c843a
          module,
          entry,
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index 61b0456130da71e8dff08825e847f6be9ac3fb5e..a5465d727851454d81da0237b3734281d43486b8 100644
+index 61b0456130da71e8dff08825e847f6be9ac3fb5e..eb3880326eae65b2c5b9c3ffc5f4525a35e3ba94 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -975,6 +975,10 @@ pub struct RenderCommandEncoder {
+@@ -975,6 +975,17 @@ pub struct RenderCommandEncoder {
      /// (a memory barrier after them, or a colour read): the next draw that reads in place records
      /// that barrier first ([`Metrics::in_pass_barriers`](crate::Metrics::in_pass_barriers)).
      in_place_owed: bool,
@@ -1476,18 +1532,27 @@ index 61b0456130da71e8dff08825e847f6be9ac3fb5e..a5465d727851454d81da0237b3734281
 +    /// every begin or `interrupt()` restart) so the load-to-first-read barrier is never skipped
 +    /// after an ordinary draw or mid-pass restart.
 +    in_place_first_pending: bool,
++    /// iDroid: the last draw recorded in the current rendering instance was a triangle of a
++    /// framebuffer-fetch draw split one triangle at a time (`separate_fetch_triangles`), with no
++    /// other draw since: the next such draw orders its reads after it by the in-pass barrier, as
++    /// each of its own triangles does, and needs no restart ([`idroid_fetch_restart_each`]).
++    fetch_split_tail: bool,
++    /// iDroid: a draw was recorded in the current rendering instance ([`Self::pass_drew_here`]).
++    drew_here: bool,
      /// The pass's set 3, the input attachments, written at its first draw that reads in place.
      inputs: Option<vk::DescriptorSet>,
      /// Set 3 is bound in the pass's command buffer, and no bind since may have left it unbound.
-@@ -1078,6 +1082,7 @@ impl CommandBuffer {
+@@ -1078,6 +1089,9 @@ impl CommandBuffer {
                      shadow_slots: Vec::new(),
                      in_place: InPlace::default(),
                      in_place_owed: false,
 +                    in_place_first_pending: true,
++                    fetch_split_tail: false,
++                    drew_here: false,
                      inputs: None,
                      inputs_bound: false,
                      facts: Facts::default(),
-@@ -1157,6 +1162,7 @@ fn begin(
+@@ -1157,6 +1171,7 @@ fn begin(
      }
      building.overs_before(overs(), false)?;
      let opens = building.opens_command_buffer();
@@ -1495,7 +1560,7 @@ index 61b0456130da71e8dff08825e847f6be9ac3fb5e..a5465d727851454d81da0237b3734281
      let command = building.ordered_command()?;
      // The attachments and resolve textures the pass writes, marked after `ordered_command`, which
      // may have split the recording at a signal: the marks are the pass's own segment's
-@@ -1205,18 +1211,34 @@ fn begin(
+@@ -1205,18 +1220,34 @@ fn begin(
      let device = &core.device;
      // A pass that opens its command buffer and moves no attachment needs no first barrier: each
      // earlier command buffer on the queue ended with one that orders it before every later
@@ -1542,7 +1607,7 @@ index 61b0456130da71e8dff08825e847f6be9ac3fb5e..a5465d727851454d81da0237b3734281
          }
          building.count(Metric::PassStartBarriers);
      }
-@@ -1364,9 +1386,11 @@ impl RenderCommandEncoder {
+@@ -1364,9 +1395,11 @@ impl RenderCommandEncoder {
          if !past || (self.pass.depth.is_none() && !compiled.reads_position_depth()) {
              return (None, false);
          }
@@ -1556,7 +1621,7 @@ index 61b0456130da71e8dff08825e847f6be9ac3fb5e..a5465d727851454d81da0237b3734281
              true => (Some(DrawKind::Viewport), false),
              false => (None, true),
          }
-@@ -2385,19 +2409,30 @@ impl RenderCommandEncoder {
+@@ -2385,19 +2418,30 @@ impl RenderCommandEncoder {
          Ok(())
      }
  
@@ -1597,7 +1662,7 @@ index 61b0456130da71e8dff08825e847f6be9ac3fb5e..a5465d727851454d81da0237b3734281
              return Err(Error::Unsupported(Gap::Draw {
                  kind: DrawKind::Viewports,
              }));
-@@ -2411,13 +2446,14 @@ impl RenderCommandEncoder {
+@@ -2411,13 +2455,14 @@ impl RenderCommandEncoder {
          Ok(())
      }
  
@@ -1617,7 +1682,7 @@ index 61b0456130da71e8dff08825e847f6be9ac3fb5e..a5465d727851454d81da0237b3734281
              return Err(Error::Unsupported(Gap::Draw {
                  kind: DrawKind::Viewports,
              }));
-@@ -2528,10 +2564,10 @@ impl RenderCommandEncoder {
+@@ -2528,10 +2573,10 @@ impl RenderCommandEncoder {
              .expect("an encoder holds its command buffer's recording until it ends");
          if self.inputs.is_none() {
              let set = building.input_set(core)?;
@@ -1632,7 +1697,7 @@ index 61b0456130da71e8dff08825e847f6be9ac3fb5e..a5465d727851454d81da0237b3734281
                  .take(IN_PLACE_COLORS as usize)
                  .enumerate()
                  .filter_map(|(color, t)| {
-@@ -2542,6 +2578,18 @@ impl RenderCommandEncoder {
+@@ -2542,6 +2587,18 @@ impl RenderCommandEncoder {
                      Some((color as u32, [info]))
                  })
                  .collect();
@@ -1651,7 +1716,7 @@ index 61b0456130da71e8dff08825e847f6be9ac3fb5e..a5465d727851454d81da0237b3734281
              let writes: Vec<vk::WriteDescriptorSet> = (infos.iter())
                  .map(|(color, info)| {
                      vk::WriteDescriptorSet::default()
-@@ -2570,7 +2618,20 @@ impl RenderCommandEncoder {
+@@ -2570,7 +2627,20 @@ impl RenderCommandEncoder {
          let core = &*self.core;
          let building = (self.building.as_mut())
              .expect("an encoder holds its command buffer's recording until it ends");
@@ -1673,7 +1738,7 @@ index 61b0456130da71e8dff08825e847f6be9ac3fb5e..a5465d727851454d81da0237b3734281
              let barrier = [vk::MemoryBarrier2::default()
                  .src_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
                  .src_access_mask(vk::AccessFlags2::COLOR_ATTACHMENT_WRITE)
-@@ -2585,11 +2646,21 @@ impl RenderCommandEncoder {
+@@ -2585,11 +2655,44 @@ impl RenderCommandEncoder {
              unsafe { core.device.cmd_pipeline_barrier2(self.command, &dependency) };
              building.count(Metric::OtherBarriers);
              building.count(Metric::InPassBarriers);
@@ -1686,17 +1751,50 @@ index 61b0456130da71e8dff08825e847f6be9ac3fb5e..a5465d727851454d81da0237b3734281
  
 +    /// Restart before splitting a framebuffer-fetch draw. `ordered` clears `drew`, so first
 +    /// mark pending writes stale in case a fetched attachment uses a shadow.
-+    fn order_fetch_split(&mut self) -> Result<(), Error> {
++    ///
++    /// iDroid: no restart where nothing was drawn in this rendering instance yet (its attachments
++    /// were just loaded), or where the draw before this one was itself a split framebuffer-fetch
++    /// draw (`tail`): the in-pass barrier, which orders each split triangle's reads after the one
++    /// before it, orders this draw's first triangle the same way. Each restart stores and loads
++    /// every attachment over the whole render area, a tiler's costliest step; Core Animation's
++    /// glass and blur layers draw one such draw after another. `IDROID_FETCH_RESTART_EACH=1`
++    /// (the app's "fetch-restart" in files/guest-off) restarts before each one again.
++    fn order_fetch_split(&mut self, tail: bool) -> Result<(), Error> {
 +        if self.drew {
 +            self.shadowed.iter_mut().for_each(Shadowed::barrier);
 +        }
++        if !idroid_fetch_restart_each() && (tail || !self.pass_drew_here()) {
++            if self.drew {
++                self.in_place_owed = true;
++            }
++            if let Some(building) = self.building.as_mut() {
++                building.count(Metric::FetchRestartsSkipped);
++            }
++            return Ok(());
++        }
 +        self.ordered()
++    }
++
++    /// iDroid: whether a draw was recorded in the current rendering instance: since the pass
++    /// began, or since the last interrupt began it again.
++    fn pass_drew_here(&self) -> bool {
++        self.drew_here
 +    }
 +
      /// The pass writes memory outside its draws, a copy of a texture over a buffer or of a
      /// Managed buffer (`crate::over`) or a move of a heap texture an alias left stale
      /// (`crate::alias`), which may reach an image a draw reads through its shadow: every shadow
-@@ -3570,6 +3641,76 @@ impl RenderCommandEncoder {
+@@ -3460,6 +3563,9 @@ impl RenderCommandEncoder {
+         call: Call<'_>,
+         instances: Option<[u32; 2]>,
+     ) -> Result<(), Error> {
++        // iDroid: whether the draw before this one was a split framebuffer-fetch draw; any draw
++        // ends that, and a split one sets it again once its triangles are recorded.
++        let fetch_split_tail = std::mem::take(&mut self.fetch_split_tail);
+         let Some(state) = &self.pipeline else {
+             return Err(Error::Refused(Refusal::NoPipeline));
+         };
+@@ -3570,6 +3676,78 @@ impl RenderCommandEncoder {
                  Some((buffer, reached, place, vk::IndexType::from_raw(ty.as_raw())))
              }
          };
@@ -1726,7 +1824,7 @@ index 61b0456130da71e8dff08825e847f6be9ac3fb5e..a5465d727851454d81da0237b3734281
 +                        && vertex_count.is_multiple_of(3)
 +                        && vertex_start.checked_add(vertex_count).is_some() =>
 +                {
-+                    self.order_fetch_split()?;
++                    self.order_fetch_split(fetch_split_tail)?;
 +                    for offset in (0..vertex_count).step_by(3) {
 +                        self.draw(
 +                            (topology, restart),
@@ -1737,6 +1835,7 @@ index 61b0456130da71e8dff08825e847f6be9ac3fb5e..a5465d727851454d81da0237b3734281
 +                            instances,
 +                        )?;
 +                    }
++                    self.fetch_split_tail = true;
 +                    return Ok(());
 +                }
 +                Call::Indexed {
@@ -1749,7 +1848,7 @@ index 61b0456130da71e8dff08825e847f6be9ac3fb5e..a5465d727851454d81da0237b3734281
 +                        IndexType::UInt16 => 2,
 +                        IndexType::UInt32 => 4,
 +                    };
-+                    self.order_fetch_split()?;
++                    self.order_fetch_split(fetch_split_tail)?;
 +                    for offset in (0..index_count).step_by(3) {
 +                        let indices = IndexBuffer {
 +                            offset: indices.offset + u64::from(offset) * size,
@@ -1765,6 +1864,7 @@ index 61b0456130da71e8dff08825e847f6be9ac3fb5e..a5465d727851454d81da0237b3734281
 +                            instances,
 +                        )?;
 +                    }
++                    self.fetch_split_tail = true;
 +                    return Ok(());
 +                }
 +                _ => {}
@@ -1773,7 +1873,7 @@ index 61b0456130da71e8dff08825e847f6be9ac3fb5e..a5465d727851454d81da0237b3734281
          let index_buffer = index.map(|(buffer, ..)| buffer);
          if self.dirty_offsets != [0; TABLES] {
              let updated = self.facts.held
-@@ -3804,6 +3945,9 @@ impl RenderCommandEncoder {
+@@ -3804,6 +3982,9 @@ impl RenderCommandEncoder {
                  self.overs_after(commands);
              }
          }
@@ -1783,7 +1883,16 @@ index 61b0456130da71e8dff08825e847f6be9ac3fb5e..a5465d727851454d81da0237b3734281
          if inputs {
              self.inputs_written()?;
          }
-@@ -4401,6 +4545,11 @@ impl RenderCommandEncoder {
+@@ -3869,7 +4050,7 @@ impl RenderCommandEncoder {
+             self.push_filled = false;
+         }
+         self.wrote |= writes_memory;
+-        (self.drew, self.pass_drew) = (true, true);
++        (self.drew, self.pass_drew, self.drew_here) = (true, true, true);
+         let (bind, first) = building.bind_graphics(pipeline);
+         // Set 2 before the first draw of the command buffer whose pipeline reads it.
+         if planes {
+@@ -4401,6 +4582,11 @@ impl RenderCommandEncoder {
                  .texture(slot)
                  .is_some_and(|t| t.held_as_words())
          });
@@ -1795,7 +1904,7 @@ index 61b0456130da71e8dff08825e847f6be9ac3fb5e..a5465d727851454d81da0237b3734281
          let pipeline = compiled.pipeline(topology, self.raster, words, self.own_inputs())?;
          let shapes = indirect.shapes(
              &self.core,
-@@ -4569,6 +4718,9 @@ impl RenderCommandEncoder {
+@@ -4569,6 +4755,9 @@ impl RenderCommandEncoder {
                      kind: DrawKind::FetchedAttachment,
                  }))
              };
@@ -1805,7 +1914,7 @@ index 61b0456130da71e8dff08825e847f6be9ac3fb5e..a5465d727851454d81da0237b3734281
              let Some(target) = (self.pass.colors.get(color as usize)).and_then(Option::as_ref)
              else {
                  return fetched();
-@@ -4576,12 +4728,22 @@ impl RenderCommandEncoder {
+@@ -4576,12 +4765,22 @@ impl RenderCommandEncoder {
              // Without the loop, a colour the pass renders as its own input attachment, which the
              // function reads through that input where its word says so, is read in place: where
              // its image holds the format itself, so the input, an attachment view, reads what the
@@ -1830,7 +1939,7 @@ index 61b0456130da71e8dff08825e847f6be9ac3fb5e..a5465d727851454d81da0237b3734281
              {
                  found.in_place.colors.push(color);
                  continue;
-@@ -4737,9 +4899,6 @@ impl RenderCommandEncoder {
+@@ -4737,9 +4936,6 @@ impl RenderCommandEncoder {
                          .expect("an encoder holds its command buffer's recording until it ends")
                          .count(Metric::AttachmentLoopReads);
                  }
@@ -1840,15 +1949,16 @@ index 61b0456130da71e8dff08825e847f6be9ac3fb5e..a5465d727851454d81da0237b3734281
              }
              None => self.clear_attachment_reads(),
          }
-@@ -5105,6 +5264,7 @@ impl RenderCommandEncoder {
+@@ -5105,6 +5301,8 @@ impl RenderCommandEncoder {
          // barriers of its own.
          unsafe { self.pass.begin(&core.device, self.command, true) };
          self.wrote = false;
 +        self.in_place_first_pending = true;
++        (self.drew_here, self.fetch_split_tail) = (false, false);
          recorded
      }
  
-@@ -5176,6 +5336,7 @@ impl RenderCommandEncoder {
+@@ -5176,6 +5374,7 @@ impl RenderCommandEncoder {
                  );
              }
              building.count(Metric::PassHomeBarriers);
@@ -1856,6 +1966,25 @@ index 61b0456130da71e8dff08825e847f6be9ac3fb5e..a5465d727851454d81da0237b3734281
          }
          // A resolve into a resolve image copies its render area into the buffer's bytes, at the
          // texture's pitch, after the barrier that moved the image home; the barrier that orders
+@@ -5230,6 +5429,18 @@ impl RenderCommandEncoder {
+     }
+ }
+ 
++/// iDroid: whether a framebuffer-fetch draw split one triangle at a time restarts the rendering
++/// before it every time, as upstream #85 does (`RenderCommandEncoder::order_fetch_split`): off
++/// Android, and on it where `IDROID_FETCH_RESTART_EACH=1` (the app's "fetch-restart" in
++/// files/guest-off). Read once.
++fn idroid_fetch_restart_each() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| {
++        !cfg!(target_os = "android")
++            || std::env::var("IDROID_FETCH_RESTART_EACH").as_deref() == Ok("1")
++    })
++}
++
+ #[cfg(test)]
+ #[path = "tests/render_offsets.rs"]
+ mod offset_tests;
 diff --git a/crates/metal2vulkan-runtime/src/render_pass.rs b/crates/metal2vulkan-runtime/src/render_pass.rs
 index 6613f2ea0c326f154f0f0bd81895e1574b968384..41b5a11b526e351b001668dff092a9a9d1244ed7 100644
 --- a/crates/metal2vulkan-runtime/src/render_pass.rs

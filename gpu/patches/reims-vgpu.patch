@@ -1021,7 +1021,7 @@ index 9ea16b9d2fb80b856049b9919a3f3d7295e0eb3b..c17208ae305a316910c6a6e8caaa7cab
      let mut cmd = Command::new("xcrun");
      cmd.args(["-sdk", "macosx"])
 diff --git a/crates/reims-vgpu-vulkan/src/answer.rs b/crates/reims-vgpu-vulkan/src/answer.rs
-index 533176a3e81c79c492aae1baf44d66deb1f80309..bedce006e928deabdff22b3f6691574c50318a35 100644
+index 533176a3e81c79c492aae1baf44d66deb1f80309..9800c58d176f47757661a1ad39fbf7acfaa89b0d 100644
 --- a/crates/reims-vgpu-vulkan/src/answer.rs
 +++ b/crates/reims-vgpu-vulkan/src/answer.rs
 @@ -120,7 +120,7 @@ static OUT_OF_HOST_MEMORY: std::sync::atomic::AtomicU64 = std::sync::atomic::Ato
@@ -1033,6 +1033,14 @@ index 533176a3e81c79c492aae1baf44d66deb1f80309..bedce006e928deabdff22b3f6691574c
  pub(crate) fn out_of_host_memory(call: &'static str, detail: impl FnOnce() -> String) {
      use std::sync::atomic::Ordering;
      if strict() {
+@@ -455,6 +455,7 @@ pub fn write_counts() {
+     {
+         crate::rt_platform::device::fold_metrics();
+         crate::rt_platform::diag::write();
++        crate::rt_platform::device::write_pass_line();
+     }
+     write_counts_line();
+ }
 diff --git a/crates/reims-vgpu-vulkan/src/core/host/types.rs b/crates/reims-vgpu-vulkan/src/core/host/types.rs
 index b0bc39fd0988df5ea253009b68446ca3565034a8..394cc17b1f97016c4bf42ddf1bacef554a15d120 100644
 --- a/crates/reims-vgpu-vulkan/src/core/host/types.rs
@@ -2012,10 +2020,67 @@ index 449e4d6ed3f3620cac8ce76ace58951bd58c24b4..6805eeba1bbec13b6a19d45fc0c65826
      fn imports_whose_dma_buf_and_pointer_rt_refuses_count_so_on_vulkan() {
          use crate::core::num::ToUsize as _;
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
-index 07e0599adbf9df4691d9915e3c820556a5904f78..43791541588e4808cc7fb0942771ca7ff4fde4e6 100644
+index 07e0599adbf9df4691d9915e3c820556a5904f78..edb329d41d9dc5d1805401f6162a22d111dde441 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
-@@ -1591,7 +1591,7 @@ pub fn open(page_size: u64) -> Result<RtObj<RtDevice>, Unopened> {
+@@ -1298,6 +1298,56 @@ pub(super) fn metrics() -> Option<rt::Metrics> {
+     (COUNTERS.lock().as_ref()).map(|(counters, ..)| counters.metrics())
+ }
+ 
++/// iDroid: the render-pass figures of the last [`write_pass_line`], with when it read them.
++static PASS_LINE_LAST: crate::core::sync::Mutex<Option<(std::time::Instant, [u64; PASS_FIGURES])>> =
++    crate::core::sync::Mutex::new(None);
++
++/// iDroid: how many figures the pass line carries ([`pass_figures`]).
++const PASS_FIGURES: usize = 11;
++
++/// iDroid: the figures of `m` the pass line carries, in its order.
++fn pass_figures(m: &rt::Metrics) -> [u64; PASS_FIGURES] {
++    [
++        m.passes,
++        m.rendering_interrupts,
++        m.fetch_restarts_skipped,
++        m.in_pass_barriers,
++        m.attachment_in_place_reads,
++        m.attachment_read_copies,
++        m.attachment_read_copy_bytes,
++        m.plane_copies_in + m.plane_copies_out,
++        m.plane_copy_in_bytes + m.plane_copy_out_bytes,
++        m.resolves,
++        m.gpu_run_nanos,
++    ]
++}
++
++/// iDroid: writes on stderr, where a line was written before, what rt's render passes cost since
++/// then: `reims-vgpu: passes over <s> s: <n> passes, <n> restarts (<n> skipped), <n> in-pass
++/// barriers, <n> in-place reads, <n> shadow copies (<MiB>), <n> plane copies (<MiB>), <n>
++/// resolves, GPU <ms> ms`. Each restart (`rendering_interrupts`) stores and loads every attachment
++/// of its pass over the whole render area, the cost the animation work counts. A diagnostic: what
++/// the host's periodic ask for the counts writes beside them.
++pub fn write_pass_line() {
++    let Some(m) = metrics() else {
++        return;
++    };
++    let now = (std::time::Instant::now(), pass_figures(&m));
++    let before = PASS_LINE_LAST.lock().replace(now);
++    let Some((then, was)) = before else {
++        return;
++    };
++    let d: Vec<u64> = (now.1.iter()).zip(was.iter()).map(|(a, b)| a.saturating_sub(*b)).collect();
++    let mib = |b: u64| b as f64 / 1048576.0;
++    let line = format!(
++        "reims-vgpu: passes over {:.1} s: {} passes, {} restarts ({} skipped), {} in-pass barriers, {} in-place reads, {} shadow copies ({:.1} MiB), {} plane copies ({:.1} MiB), {} resolves, GPU {:.1} ms\n",
++        now.0.duration_since(then).as_secs_f64(),
++        d[0], d[1], d[2], d[3], d[4], d[5], mib(d[6]), d[7], mib(d[8]), d[9],
++        d[10] as f64 / 1e6,
++    );
++    let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());
++}
++
+ /// rt's gauges of the process's device now (`super::diag`); `None` before it is made.
+ pub(super) fn gauges() -> Option<rt::Gauges> {
+     (COUNTERS.lock().as_ref()).map(|(counters, ..)| counters.gauges())
+@@ -1591,7 +1641,7 @@ pub fn open(page_size: u64) -> Result<RtObj<RtDevice>, Unopened> {
      let device = rt::Device::new(physical, options)?;
      // Where it binds no several dma-bufs behind one buffer, a view more than one holds is mapped
      // from its files from the first (`buffer`'s docs, "Pages no pin takes").

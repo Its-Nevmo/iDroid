@@ -3038,6 +3038,17 @@ int main(int argc, char** argv) {
         else host.dump();
       }
   }).detach();
+  // -v: every 15 s, the library's counts, its pacing line (presents a second, the GPU's time a
+  // frame, its threads' CPU) and the render passes' cost (passes, restarts, in-pass barriers,
+  // shadow and plane copies), each over the span since the one before: what an animation's
+  // frames are spent on. -q leaves them out.
+  if (g_verbose)
+    std::thread([] {
+      for (;;) {
+        std::this_thread::sleep_for(std::chrono::seconds(15));
+        rvg_write_counts();
+      }
+    }).detach();
   say("listening on %s", path);
   for (;;) {
     int fd = accept4(listener, nullptr, nullptr, SOCK_CLOEXEC);
