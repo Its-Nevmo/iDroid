@@ -28,8 +28,6 @@
     <uses-permission android:name="android.permission.READ_CONTACTS" />
     <!-- Android's calendar events go to iOS's Calendar (CalendarSync). -->
     <uses-permission android:name="android.permission.READ_CALENDAR" />
-    <!-- iOS's haptics are this device's vibrator (HapticLink). -->
-    <uses-permission android:name="android.permission.VIBRATE" />
     <!-- iOS's Clock alarms are kept by Android's alarm clock (Alarms), and set again at its start. -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
