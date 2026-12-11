@@ -16,7 +16,7 @@ import (
 // Bump whenever launchdDisabledLabels, launchdDisabledAppExtensions, or
 // launchdCoreKeepLabels changes so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v8-f1\n"
+const launchdPruneVersion = "p1-2-v8-f2\n"
 
 // Daemons disabled in /private/var/db/com.apple.xpc.launchd/disabled.plist and removed
 // from /System/Library/xpc/launchd.plist. Covers hardware drivers absent on Android,
@@ -144,7 +144,6 @@ var launchdDisabledLabels = []string{
 	"com.apple.ospredictiond",
 	"com.apple.intelligentroutingd",
 	"com.apple.milod",
-	"com.apple.linkd",
 
 	// Cellular / Telephony / FaceTime / iMessage / Voicemail.
 	"com.apple.CommCenter",
@@ -211,7 +210,6 @@ var launchdDisabledLabels = []string{
 
 	// Continuity / AirDrop / CarPlay / External Accessories / OTA Assets / Telemetry / Indexers.
 	"com.apple.rapportd",
-	"com.apple.sharingd",
 	"com.apple.cloudpaird",
 	"com.apple.coreservices.useractivityd",
 	"com.apple.carkitd",
@@ -277,7 +275,15 @@ var launchdDisabledLabels = []string{
 //	com.apple.mobile.lockdown: lockdownd keeps the device's name (DeviceName in its
 //	data_ark.plist); Settings' About > Name sets it over /var/run/lockdown.sock, the local
 //	socket launchd makes for it, and without it a new name is not kept.
+//	com.apple.sharingd: besides AirDrop it serves com.apple.sharing.sharesheet, the share
+//	sheet's activities. Without it every app's share sheet comes up empty (tiann/iDroid#471).
+//	Started on demand only, like the rest (no RunAtLoad/KeepAlive).
+//	com.apple.linkd: App Intents' metadata. WidgetKit makes a control's action (the World Clock
+//	widget's StartTimerControlIntent) a CHSIntentReference from it; without linkd that is nil
+//	and the extension stops on a Swift fatal error at every load. Started on demand only.
 var launchdReenabledLabels = []string{
+	"com.apple.sharingd",
+	"com.apple.linkd",
 	"com.apple.videocodecd",
 	"com.apple.nanoregistryd",
 	"com.apple.nanoregistrylaunchd",
