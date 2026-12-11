@@ -1,0 +1,23 @@
+never touched: r=0 errno=0 pages 0000
+two pages of four: r=0 errno=0 pages 5005
+no length: r=0 errno=0 pages 5555
+a hundred bytes: r=0 errno=0 pages 0555
+a page from a hundred bytes in: r=0 errno=0 pages 0055
+a page from 4096 bytes in: r=0 errno=0 pages 0055
+a byte written after: 1
+no access, never touched: r=-1 errno=1
+no access: r=-1 errno=1 pages 5555
+read only: r=-1 errno=1 pages 5555
+write only: r=0 errno=0 pages 0000
+the third of four read only: r=-1 errno=1 pages 0055
+the third of four no access: r=-1 errno=1 pages 00-5
+the third of four unmapped: r=-1 errno=22 pages 00-5
+the first of two read only: r=-1 errno=1 pages 55
+unmapped: r=-1 errno=22
+shared: r=0 errno=0 pages 0005
+mapped twice: r=0 errno=0 pages 0005
+mapped twice, the other mapping: kr=0 pages 0005
+600 pages, the last but one read only: r=-1 errno=1 zeroed 598
+a copy, zeroed or refused: kr=0 yes
+a copy, what it was made of: pages left 64
+end: reached

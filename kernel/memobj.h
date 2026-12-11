@@ -36,6 +36,12 @@ int remap(uint64_t* addr, uint64_t size, uint64_t mask, uint32_t flags, uint64_t
 // private destination mapping and stage the source before copying across writable mappings.
 int vm_copy(uint64_t src, uint64_t size, uint64_t dst);
 
+// madvise(MADV_ZERO) within this task: the whole guest pages [addr, addr + size) read as zeroes
+// after, and whatever the memory is, ikernel does not fault on it. At a page that cannot be
+// written it ends with the reason (a kern_return_t): those before it are zeroed, it and those
+// after it are left as they were.
+int zero(uint64_t addr, uint64_t size);
+
 // Async-signal-safe SIGSEGV (SEGV_ACCERR) handler hook: if `addr` lies in a write-protected
 // CoW snapshot range whose logical protection includes PROT_WRITE, restores writable
 // protection (letting Linux MAP_PRIVATE CoW duplicate only touched pages) and returns true.

@@ -519,6 +519,36 @@ int write_guest_bytes(uint64_t dst, const void* from, uint64_t size) {
   return 0;
 }
 
+alignas(64) const uint8_t g_zero_page[vm::kPage] = {};
+
+// How many of the guest pages [addr, addr + npages) can be written, counted from the first up
+// to one that cannot: a zero byte is stored to each, without faulting the host. For memory
+// that is to be zeroed anyway.
+constexpr uint64_t kZeroBatch = 256;
+uint64_t writable_pages(uint64_t addr, uint64_t npages) {
+  const pid_t self = getpid();
+  uint64_t done = 0;
+  int retries = 0;
+  while (done < npages) {
+    struct iovec target[kZeroBatch];
+    const uint64_t n = std::min(npages - done, kZeroBatch);
+    for (uint64_t i = 0; i < n; ++i)
+      target[i] = {reinterpret_cast<void*>(addr + (done + i) * vm::kPage), 1};
+    struct iovec source{const_cast<uint8_t*>(g_zero_page), n};
+    ssize_t got = process_vm_readv(self, target, n, &source, 1, 0);
+    if (got > 0) {
+      done += static_cast<uint64_t>(got);
+      retries = 0;
+      continue;
+    }
+    // As in write_guest_bytes: a write the guest's own store would have waited for.
+    const uint64_t at = addr + done * vm::kPage;
+    if (retries++ < 3 && (prepare_write(at, (npages - done) * vm::kPage) || vm::write_held(at))) continue;
+    break;
+  }
+  return done;
+}
+
 // Whether a store to every page of [addr, addr + len) would succeed now, asked of the host
 // without storing anything: it faults the pages in for writing (Linux 5.14), which changes
 // no byte and needs no read access. False where the host cannot say (an older kernel), or a
@@ -740,6 +770,28 @@ int logical_prot(uint64_t addr, int host_prot) {
     if (m.cow_ro && addr >= m.lo && addr < m.hi) return m.orig_prot;
   }
   return host_prot;
+}
+
+int zero(uint64_t addr, uint64_t size) {
+  prepare_write(addr, size);
+  for (uint64_t off = 0; off < size;) {
+    const uint64_t at = addr + off;
+    const uint64_t want = std::min((size - off) / vm::kPage, kZeroBatch);
+    const uint64_t len = writable_pages(at, want) * vm::kPage;
+    if (len) {
+      void* p = reinterpret_cast<void*>(at);
+      // Private anonymous memory gives its pages back and reads as zeroes. The host refuses
+      // MADV_FREE on any other memory, which would read as its file has it (a CoW snapshot,
+      // memory make_shareable moved into one, the guest's own files): that is written over.
+      if (madvise(p, len, MADV_FREE) != 0 || madvise(p, len, MADV_DONTNEED) != 0) {
+        for (uint64_t o = 0; o < len; o += vm::kPage)
+          if (int kr = write_guest_bytes(at + o, g_zero_page, vm::kPage)) return kr;
+      }
+    }
+    if (len < want * vm::kPage) return write_fault_reason(at + len);
+    off += len;
+  }
+  return 0;
 }
 
 int vm_copy(uint64_t src, uint64_t size, uint64_t dst) {
