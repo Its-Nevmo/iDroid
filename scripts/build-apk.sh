@@ -98,6 +98,13 @@ if [ -f "$O/lib/arm64-v8a/libvulkan_freedreno.so" ]; then
   cat build/gpu/driver/LICENSES.txt >> "$O/assets/NOTICES.txt"
   (cd "$O" && zip -q base.apk assets/NOTICES.txt)
 fi
+if [ -f build/camera/ISP.mediacapture ]; then
+  mkdir -p "$O/assets/camera"
+  cp build/camera/ISP.mediacapture "$O/assets/camera/"
+  (cd "$O" && zip -q base.apk assets/camera/ISP.mediacapture)
+else
+  echo "build-apk.sh: no build/camera/ISP.mediacapture: guest camera unavailable"
+fi
 # The speaker's driver (scripts/build-audio.sh), which the app puts into the root at every boot
 # (app/src/.../GuestFiles.java).
 if [ -f build/guest-audio/iDroidAudio.driver/iDroidAudio ]; then
@@ -110,7 +117,7 @@ fi
 # GuestFiles installs the bundled daemons in /usr/libexec and registers their jobs.
 mkdir -p "$O/assets/daemons"
 for daemon in build/guest-installer/idroid-installd build/guest-dns/idroid-dns build/guest-location/idroid-locationd \
-    build/guest-clipboard/idroid-pasteboardd build/guest-camera/idroid-camprobe \
+    build/guest-clipboard/idroid-pasteboardd \
     build/guest-hostd/idroid-hostd; do
   if [ -f "$daemon" ]; then
     cp "$daemon" "$O/assets/daemons/"
@@ -119,15 +126,6 @@ for daemon in build/guest-installer/idroid-installd build/guest-dns/idroid-dns b
   fi
 done
 (cd "$O" && zip -q -r base.apk assets/daemons)
-# The camera shim (scripts/build-camprobe.sh), which GuestFiles puts in /usr/lib/idroid; ikernel
-# inserts it only into the programs --camera-apps names (docs/camera.md).
-if [ -f build/guest-camera/libidroidcam.dylib ]; then
-  mkdir -p "$O/assets/camera"
-  cp build/guest-camera/libidroidcam.dylib "$O/assets/camera/"
-  (cd "$O" && zip -q -r base.apk assets/camera)
-else
-  echo "build-apk.sh: no build/guest-camera/libidroidcam.dylib"
-fi
 # The app's own license, for the settings' license page.
 mkdir -p "$O/assets" && cp LICENSE "$O/assets/LICENSE"
 (cd "$O" && zip -q base.apk assets/LICENSE)

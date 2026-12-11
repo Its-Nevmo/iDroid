@@ -262,10 +262,11 @@ uint64_t scan(std::vector<uint8_t>* out, uint32_t* width, uint32_t* height) {
   for (uint32_t y = 0; y < p.height; ++y) {
     const uint8_t* s = p.pixels + y * p.bytes_per_row;
     if (p.rgba16f) {
-      const auto* src = reinterpret_cast<const __fp16*>(s);
-      for (uint32_t x = 0; x < p.width; ++x, src += 4, d += 4) {
+      for (uint32_t x = 0; x < p.width; ++x, s += 8, d += 4) {
+        __fp16 ch[4];
+        memcpy(ch, s, sizeof ch);
         for (int c = 0; c < 3; ++c) {
-          float v = src[c];
+          float v = ch[c];
           d[c] = v > 0 ? (v >= 1 ? 255 : static_cast<uint8_t>(v * 255 + 0.5f)) : 0;
         }
         d[3] = 0xff;
@@ -791,7 +792,7 @@ struct CameraAsk {
 void* camera_main(void* arg) {
   const int in = static_cast<int>(reinterpret_cast<intptr_t>(arg));
   bool ls_unix = false;
-  int ls = listen_side("camera link", "camera.sock", g_port + 3, &ls_unix);
+  int ls = listen_side("camera link", "camera-link.sock", g_port + 3, &ls_unix);
   track_listener(ls);
   CameraAsk ask;
   float lens[3] = {1, -1, -1};  // zoom, focus point x, y (-1: none): the guest's last control record

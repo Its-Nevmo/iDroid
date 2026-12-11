@@ -261,7 +261,7 @@ public final class MainActivity extends Activity {
         mic.start();
         haptics = new HapticLink(this);
         if (!GuestFiles.isOff(new java.io.File(Kernel.home(this), "root"), "haptics")) haptics.start();
-        // Opens the camera only while a guest program asks for frames; asks for the permission then.
+        // iOS's camera (tiann/iDroid#231): the provider's socket, served while the app shows.
         startCamera();
         if (Location.permitted(this)) location.start(this);
         clip.start();
@@ -314,16 +314,12 @@ public final class MainActivity extends Activity {
     private boolean askedCalendar;
 
     private static final int LOCATION_REQUEST = 1;
-    private static final int CAMERA_REQUEST = 2;
 
     private void startCamera() {
-        if (GuestFiles.isOff(new java.io.File(Kernel.home(this), "root"), "camera")) {  // guest-off
-            camera = null;
-            return;
-        }
-        camera = new CameraLink(this, () -> runOnUiThread(() ->
-                requestPermissions(new String[] {android.Manifest.permission.CAMERA}, CAMERA_REQUEST)));
-        camera.start();
+        camera = null;
+        if (GuestFiles.isOff(new java.io.File(Kernel.home(this), "root"), "camera")) return;  // guest-off
+        try { camera = new CameraLink(this); }
+        catch (java.io.IOException e) { android.util.Log.w("iDroidCamera", "Cannot serve camera", e); }
     }
 
     @Override
@@ -335,10 +331,8 @@ public final class MainActivity extends Activity {
                 !GuestFiles.isOff(guestRoot, "hostd")) ContactsSync.start(this);
         if (request == LOCATION_REQUEST && CalendarSync.permitted(this) && !GuestFiles.isOff(guestRoot, "calendar") &&
                 !GuestFiles.isOff(guestRoot, "hostd")) CalendarSync.start(this);
-        if (request == CAMERA_REQUEST && CameraLink.permitted(this) && camera != null) {
-            camera.stop();  // a new connection hears the guest's ask again, now with the permission
-            startCamera();
-        }
+        if (request == CameraLink.REQUEST && camera != null)
+            camera.permissionResult(results.length != 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED);
     }
 
     /** iOS's appearance follows Android's night mode (guest/hostd/appearance.m). */
@@ -361,7 +355,7 @@ public final class MainActivity extends Activity {
         host.stop();
         if (modesOn) modes.stop();
         Notifications.shown(false);
-        if (camera != null) camera.stop();
+        if (camera != null) { camera.close(); camera = null; }
         mic.stop();
         haptics.stop();
         if (!NowPlaying.keep(sound)) sound.stop();  // while iOS plays, its sound goes on

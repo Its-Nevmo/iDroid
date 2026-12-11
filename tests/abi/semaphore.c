@@ -27,7 +27,23 @@ int main(void) {
   REC("timedwait at 1", "kr=%d", semaphore_timedwait(sem, now));
   REC("signal_all, nobody waiting", "kr=%d", semaphore_signal_all(sem));
   REC("timedwait after signal_all", "kr=%d", semaphore_timedwait(sem, now));
+  // Names that are no semaphore, by the right they hold.
   REC("signal a port that is no semaphore", "kr=%d", semaphore_signal(self));
+  REC("signal_all a port that is no semaphore", "kr=%d", semaphore_signal_all(self));
+  REC("timedwait on a port that is no semaphore", "kr=%d", semaphore_timedwait(self, now));
+  mach_port_t recv = MACH_PORT_NULL;
+  mach_port_allocate(self, MACH_PORT_RIGHT_RECEIVE, &recv);
+  REC("signal a receive right alone", "kr=%d", semaphore_signal(recv));
+  REC("signal_all a receive right alone", "kr=%d", semaphore_signal_all(recv));
+  REC("timedwait on a receive right alone", "kr=%d", semaphore_timedwait(recv, now));
+  mach_port_insert_right(self, recv, recv, MACH_MSG_TYPE_MAKE_SEND);
+  REC("signal a receive right with a send right", "kr=%d", semaphore_signal(recv));
+  mach_port_t set = MACH_PORT_NULL;
+  mach_port_allocate(self, MACH_PORT_RIGHT_PORT_SET, &set);
+  REC("signal a port set", "kr=%d", semaphore_signal(set));
+  REC("signal no name", "kr=%d", semaphore_signal(MACH_PORT_NULL));
+  REC("signal a name that is none", "kr=%d", semaphore_signal(0x7fff03));
+  REC("timedwait on a name that is none", "kr=%d", semaphore_timedwait(0x7fff03, now));
 
   // (What a waiter is woken with, by signal_all and by destroy, is not recorded here: nothing
   // tells this program that a thread has reached its wait. tests/guest/semshare.c checks it.)

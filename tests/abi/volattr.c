@@ -27,6 +27,17 @@ static int ask(attrgroup_t vol) {
 
 static int is_name(int bit) { return bit == 12 || bit == 13 || bit == 15 || bit == 20; }
 
+// Whether a reference to the string `want` is at `off` of the buffer.
+static int reference_to(unsigned off, unsigned len, const char* want) {
+  attrreference_t r;
+  if (off + sizeof r > len) return 0;
+  memcpy(&r, g_buf + off, sizeof r);
+  size_t n = strlen(want) + 1;
+  if (r.attr_dataoffset < (int)sizeof r || r.attr_length != n) return 0;
+  unsigned start = off + (unsigned)r.attr_dataoffset;
+  return start + n <= len && memcmp(g_buf + start, want, n) == 0;
+}
+
 // The fixed part's bytes of attribute `bit` asked alone, and its string when it is a name.
 static unsigned char g_alone[31][64];
 static char g_string[31][256];
@@ -48,12 +59,14 @@ static int before(int x, int y) {
       xy = strcmp(s, g_string[x]) == 0;
       yx = strcmp(s, g_string[y]) == 0;
     } else if (is_name(x) || is_name(y)) {
-      // A reference's offset depends on what follows it: compare the other one's bytes.
-      int fixed = is_name(x) ? y : x;
-      int fixed_first = memcmp(first, g_alone[fixed], (size_t)g_size[fixed]) == 0;
-      int fixed_second = memcmp(g_buf + 4 + 8, g_alone[fixed], (size_t)g_size[fixed]) == 0;
-      xy = fixed == x ? fixed_first : fixed_second;
-      yx = fixed == y ? fixed_first : fixed_second;
+      // A name and a fixed one: by where the name's reference is, the one to its own
+      // string. No value of the fixed one is looked at (the space left moves with every
+      // write to the disk).
+      int name = is_name(x) ? x : y, fixed = is_name(x) ? y : x;
+      int name_first = reference_to(4, (unsigned)len, g_string[name]);
+      int name_second = reference_to(4 + (unsigned)g_size[fixed], (unsigned)len, g_string[name]);
+      if (name_first == name_second) return -1;
+      return name == x ? name_first : name_second;
     } else {
       xy = !memcmp(first, g_alone[x], (size_t)g_size[x]) && !memcmp(second_xy, g_alone[y], (size_t)g_size[y]);
       yx = !memcmp(first, g_alone[y], (size_t)g_size[y]) && !memcmp(second_yx, g_alone[x], (size_t)g_size[x]);

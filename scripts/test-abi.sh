@@ -22,6 +22,9 @@ if [ -z "$TESTS" ]; then
 fi
 # A test's records: its lines that begin with "@ ", without that.
 records() { tr -d '\r' | sed -n 's/^@ //p'; }
+# A test that did not end well has no record that counts, whatever it wrote before: its
+# file gets a last line that is no record of XNU's, and the comparison fails on it.
+ended() { [ "$1" = 0 ] || echo "exit status: $1" >> "$2"; }
 
 if [ "$mode" != ikernel ]; then
   [ "$(uname -sm)" = "Darwin arm64" ] || { echo "test-abi.sh $mode: needs a Mac with Apple silicon (this is $(uname -sm))" >&2; exit 1; }
@@ -41,7 +44,9 @@ if [ "$mode" != ikernel ]; then
         rm -f "$out/$t.txt.records"; echo "CUT SHORT $t (exit $status): tests/abi/expected/$t.txt is left as it was"; exit 1
       fi
     else
-      "build/abi/xnu/$t" 2>&1 | records > "$out/$t.txt"
+      "build/abi/xnu/$t" > "$out/$t.out" 2>&1; status=$?
+      records < "$out/$t.out" > "$out/$t.txt"
+      ended $status "$out/$t.txt"
     fi
   done
   [ "$mode" = record ] && exit 0
@@ -51,6 +56,8 @@ fi
 out=build/abi/ikernel-records
 mkdir -p $out
 for t in $TESTS; do
-  scripts/run.sh "/usr/local/bin/abi-$t" 2>&1 | records > "$out/$t.txt"
+  scripts/run.sh "/usr/local/bin/abi-$t" > "$out/$t.out" 2>&1; status=$?
+  records < "$out/$t.out" > "$out/$t.txt"
+  ended $status "$out/$t.txt"
 done
 exec scripts/abi-compare.py $ALL --kernel ikernel --deviations tests/abi/deviations.txt tests/abi/expected $out $TESTS

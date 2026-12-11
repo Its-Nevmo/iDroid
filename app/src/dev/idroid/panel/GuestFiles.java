@@ -21,8 +21,8 @@ import java.util.zip.ZipFile;
  * This project's own files for iOS's side that the package carries as assets and puts into
  * the root at every boot, so that they are always of the package's build: the speaker's
  * driver (guest/audio, scripts/build-audio.sh), which scripts/install-audio.sh puts there
- * from a computer, and the installer, DNS, location, clipboard and host-bridge daemons and the
- * camera probe with their launchd jobs; and the managed preference for an 8-bit framebuffer, in
+ * from a computer, and the installer, DNS, location, clipboard and host-bridge daemons with their launchd jobs, the
+ * optional camera provider (tiann/iDroid#231); and the managed preference for an 8-bit framebuffer, in
  * a Data volume made without it.
  */
 final class GuestFiles {
@@ -40,11 +40,13 @@ final class GuestFiles {
         }
         // Before every boot, not only when a daemon was copied: fwprep job's migrations reach
         // roots whose daemons are already current.
+        // The fork's earlier camera (probe daemon and shim) gave way to upstream's provider (camera below): what
+        // an older build left in the root goes, and its job with it (daemonJobs).
+        for (String gone : new String[] {"usr/libexec/idroid-camprobe", "usr/lib/idroid/libidroidcam.dylib"}) {
+            File f = new File(root, gone);
+            if (f.exists() && f.delete()) Log.i(TAG, "removed the earlier camera's " + gone);
+        }
         daemonJobs(c, root);  // a daemon taken away loses its job
-        // The camera shim: loaded only by the programs ikernel's --camera-apps names (docs/camera.md).
-        File shim = new File(root, "usr/lib/idroid/libidroidcam.dylib");
-        if (!isOff(root, "camera")) copy(c, "assets/camera/", new File(root, "usr/lib/idroid"));
-        else if (shim.exists() && shim.delete()) Log.i(TAG, "guest-off: camera shim not installed");
         // The speaker's driver presents no haptic actuator where this file is (guest/audio).
         File hapticsOff = new File(root, "private/var/idroid/haptics-off");
         try {
@@ -69,7 +71,78 @@ final class GuestFiles {
             Log.w(TAG, "cannot write " + words, e);
         }
         shallowFramebuffer(root);
+        timeZone(root);
         registry(c, root);
+        camera(c, root);
+    }
+
+    private static void camera(Context c, File root) {
+        if (isOff(root, "camera")) return;  // guest-off: no camera provider set up
+        File staging = new File(c.getFilesDir(), "camera-provider");
+        if (copy(c, "assets/camera/", staging) == 0) return;
+        try {
+            org.json.JSONObject lenses = CameraLink.capabilities(c);
+            File inventory = new File(c.getFilesDir(), "camera-capabilities.json");
+            android.util.AtomicFile file = new android.util.AtomicFile(inventory);
+            FileOutputStream out = file.startWrite();
+            try {
+                out.write(lenses.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                file.finishWrite(out);
+            } catch (IOException e) {
+                file.failWrite(out);
+                throw e;
+            }
+            if (lenses.length() == 0) return;
+            File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
+            Process p = new ProcessBuilder(fwprep.getPath(), "camera", root.getPath(),
+                    new File(staging, "ISP.mediacapture").getPath(), inventory.getPath())
+                    .redirectErrorStream(true)
+                    .redirectOutput(new File(c.getFilesDir(), "fwprep-camera.log")).start();
+            if (!p.waitFor(30, java.util.concurrent.TimeUnit.SECONDS)) {
+                p.destroyForcibly();
+                Log.w(TAG, "Camera preparation timed out");
+            } else if (p.exitValue() != 0) Log.w(TAG, "Camera preparation failed (files/fwprep-camera.log)");
+        } catch (IOException | android.hardware.camera2.CameraAccessException | org.json.JSONException | SecurityException e) {
+            Log.w(TAG, "Cannot prepare camera", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
+     * iOS's time zone, Android's: /var/db/timezone/localtime names the zone, as the firmware's
+     * own Settings writes it (a link into /var/db/timezone/zoneinfo, which tzinit points at the
+     * system's zone data). `fwprep data` makes a Data volume with UTC there; without this the
+     * status bar's clock is the phone's less its offset from UTC. Set at every boot, so that a
+     * zone Android changed to while iOS was off holds at the next. A zone the firmware's data
+     * does not have leaves the link as it is.
+     */
+    private static void timeZone(File root) {
+        // The fork's Locales (fwprep locale) sets the zone already, and keeps a zone chosen in
+        // iOS's Settings until Android's changes: this one acts only with "locale" off.
+        if (!isOff(root, "locale")) return;
+        String zone = java.util.TimeZone.getDefault().getID();
+        if (!zone.matches("[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*")) return;
+        if (!new File(root, "usr/share/zoneinfo.default/" + zone).isFile()) {
+            Log.w(TAG, "iOS's zone data has no " + zone + ": its time zone stays as it is");
+            return;
+        }
+        File link = new File(root, "private/var/db/timezone/localtime");
+        String target = "/var/db/timezone/zoneinfo/" + zone;
+        try {
+            if (target.equals(android.system.Os.readlink(link.getPath()))) return;
+        } catch (android.system.ErrnoException e) {
+            // No link yet, or not a link: made below.
+        }
+        try {
+            File fresh = new File(link.getPath() + ".new");
+            fresh.delete();
+            link.getParentFile().mkdirs();
+            android.system.Os.symlink(target, fresh.getPath());
+            android.system.Os.rename(fresh.getPath(), link.getPath());
+        } catch (android.system.ErrnoException e) {
+            Log.w(TAG, "cannot set iOS's time zone", e);
+        }
     }
 
     /**
@@ -144,8 +217,7 @@ final class GuestFiles {
      * hostd (all of idroid-hostd: brightness, appearance, notifications, modes), one of its
      * modules by name (brightness, appearance, notifications), modes (silent switch, Low Power
      * Mode and Do Not Disturb, SystemModes and their modules), haptics (the speaker driver's
-     * haptic device and HapticLink), camera (the probe, the shim and its --camera-apps, the
-     * app's CameraLink), locale (Locales), framebuffer (shallowFramebuffer's file; not part of "all"),
+     * haptic device and HapticLink), camera (upstream's camera provider, set up before boot), locale (Locales), framebuffer (shallowFramebuffer's file; not part of "all"),
      * display-fence (the app waits for a frame's release fence itself, as before 2026-12-10;
      * DisplayLink), display-pace (frames to the screen as they come, not each on a vsync of its
      * own; DisplayLink), touch-unbuffered (touches gathered to Android's frame again; PanelView), qos
@@ -163,7 +235,6 @@ final class GuestFiles {
         if (isOff(root, "location")) daemons.add("idroid-locationd");
         if (isOff(root, "clipboard")) daemons.add("idroid-pasteboardd");
         if (isOff(root, "hostd")) daemons.add("idroid-hostd");
-        if (isOff(root, "camera")) daemons.add("idroid-camprobe");
         return daemons;
     }
 
@@ -176,6 +247,7 @@ final class GuestFiles {
     // fwprep owns the job cache, which a firmware install replaces.
     private static void daemonJobs(Context c, File root) {
         File cache = new File(root, "System/Library/xpc/launchd.plist");
+        if (!cache.exists()) return;
         try {
             // A binary plist keeps its strings as they are: the label is in it once the job is.
             byte[] all = readAll(cache);
@@ -188,7 +260,6 @@ final class GuestFiles {
                     jobs.contains("dev.idroid.dns") == new File(root, "usr/libexec/idroid-dns").exists() &&
                     jobs.contains("dev.idroid.location") == new File(root, "usr/libexec/idroid-locationd").exists() &&
                     jobs.contains("dev.idroid.clipboard") == new File(root, "usr/libexec/idroid-pasteboardd").exists() &&
-                    jobs.contains("dev.idroid.camprobe") == new File(root, "usr/libexec/idroid-camprobe").exists() &&
                     jobs.contains("dev.idroid.hostd") == new File(root, "usr/libexec/idroid-hostd").exists() &&
                     // the icon store's code as files/guest-off says ("iconcache": the bypass)
                     isOff(root, "iconcache") == new File(root, "private/var/idroid/.iconcache-bypass").exists()) return;

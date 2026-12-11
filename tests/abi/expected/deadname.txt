@@ -13,6 +13,11 @@ request whose port died first: dead kr=0 refs=2, send kr=0 refs=0, type kr=0 0x1
 cancel: kr=0 prev valid 1
 cancelled request: dead kr=0 refs=1, send kr=0 refs=0, type kr=0 0x100000
 no notification of it: kr=0x10004003
+cancel after the port died: kr=0 prev null 1
+cancelled after the port died: dead kr=0 refs=2, send kr=0 refs=0, type kr=0 0x100000
+cancel dead-name on a dead name: kr=0 prev null 1
+cancel send-possible on a dead name: kr=0 prev null 1
+dead name after the two: dead kr=0 refs=1, send kr=0 refs=0, type kr=0 0x100000
 on a dead name, dead-name, sync 0: kr=4 prev null 1
 on a dead name, dead-name, sync 0, the name: dead kr=0 refs=1, send kr=0 refs=0, type kr=0 0x100000
 on a dead name, dead-name, sync 0, its port gets: id=71 size=24 names it 0

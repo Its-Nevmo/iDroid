@@ -101,6 +101,22 @@ int main(void) {
   refs("cancelled request", t);
   notification("no notification of it", n, t);
 
+  // Taking a request back once the port has died: one that was there, and none.
+  t = target();
+  n = receiver();
+  request(t, MACH_NOTIFY_DEAD_NAME, n, &prev);
+  die(t);
+  kr = request(t, MACH_NOTIFY_DEAD_NAME, MACH_PORT_NULL, &prev);
+  REC("cancel after the port died", "kr=%d prev null %d", kr, prev == MACH_PORT_NULL);
+  refs("cancelled after the port died", t);
+  t = target();
+  die(t);
+  kr = request(t, MACH_NOTIFY_DEAD_NAME, MACH_PORT_NULL, &prev);
+  REC("cancel dead-name on a dead name", "kr=%d prev null %d", kr, prev == MACH_PORT_NULL);
+  kr = request(t, MACH_NOTIFY_SEND_POSSIBLE, MACH_PORT_NULL, &prev);
+  REC("cancel send-possible on a dead name", "kr=%d prev null %d", kr, prev == MACH_PORT_NULL);
+  refs("dead name after the two", t);
+
   // A request on a name that is dead already, by kind and by `sync`: what it answers, what
   // comes of the references, and what its port is sent.
   static const struct { const char* what; int id; int sync; } asks[] = {

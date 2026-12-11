@@ -1935,6 +1935,16 @@ static Port* semaphore_port(uint32_t name) {
   return p.used && p.alive && p.kind == Kind::kKobj && p.kobj == mig::Kobj::kSemaphore ? &p : nullptr;
 }
 
+// What a name that is no semaphore is refused with (tests/abi/semaphore.c): no such name,
+// or a dead one, is KERN_INVALID_NAME; a name without a send right (a receive right
+// alone, a port set) KERN_INVALID_RIGHT; a send right to something else
+// KERN_INVALID_CAPABILITY.
+static uint64_t not_a_semaphore(uint32_t name) {
+  Entry* e = entry(name);
+  if (!e || e->port == kDead || e->dead_urefs) return 15;
+  return e->send_urefs ? 20 : 17;
+}
+
 uint64_t semaphore_destroy(uint32_t name) {
   IpcHold h;
   Port* p = semaphore_port(name);
@@ -1949,11 +1959,7 @@ uint64_t semaphore_destroy(uint32_t name) {
 uint64_t semaphore_signal(uint32_t name, bool all) {
   IpcHold h;
   Port* p = semaphore_port(name);
-  if (!p) {
-    // A right to something that is no semaphore, or no such right.
-    Entry* e = entry(name);
-    return e && e->port != kDead && (e->send_urefs || e->recv) ? 20 /*KERN_INVALID_CAPABILITY*/ : 15 /*KERN_INVALID_NAME*/;
-  }
+  if (!p) return not_a_semaphore(name);
   if (all) {
     // Advance the broadcast generation (seqno is unused on kobject ports) so all current
     // waiters wake without leaving excess count behind for future waiters.
@@ -1986,7 +1992,7 @@ uint64_t semaphore_wait(uint32_t name, int64_t timeout_ns) {
     {
       IpcHold h;
       p = semaphore_port(name);
-      if (!p) return waited ? 37 /*KERN_TERMINATED*/ : 15 /*KERN_INVALID_NAME*/;
+      if (!p) return waited ? 37 /*KERN_TERMINATED*/ : not_a_semaphore(name);
       if (waited && p->seqno != gen) return 0;
       if (p->kobj_data) {
         --p->kobj_data;
@@ -2326,8 +2332,10 @@ int port_request_notification(uint32_t name, int32_t msgid, uint32_t sync, uint3
       }
       if (e->dead_urefs || e->port == kDead) {
         // Only a send-possible request takes a name that is dead already, and is answered
-        // at once; a dead-name request is refused, whatever `sync` (tests/abi/deadname.c).
-        if (msgid == 72) return fail(4);  // KERN_INVALID_ARGUMENT
+        // at once; a dead-name request for one is refused, whatever `sync`
+        // (tests/abi/deadname.c).
+        // Taking a request back (no port given) finds none there and is no error.
+        if (msgid == 72 && notify_name) return fail(4);  // KERN_INVALID_ARGUMENT
         if (nref) {
           e->dead_urefs++;  // the notification's own reference, as when the port dies later
           notify(nref, 72, name);

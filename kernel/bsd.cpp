@@ -9,6 +9,8 @@
 #include <sys/random.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/syscall.h>
 #include <sys/time.h>
 #include <sys/uio.h>
@@ -138,6 +140,40 @@ int at_path(int64_t dirfd, uint64_t p, bool follow, char* host_out) {
   return path::resolve(gpth, follow, host_out, nullptr, base);
 }
 
+Sys open_camera(int flags, uint8_t stream) {
+  if (strcmp(g_exe_path, "/usr/libexec/cameracaptured") || (flags & O_ACCMODE) != O_RDWR)
+    return Sys::fail(d::EACCES_);
+  sockaddr_un address{};
+  address.sun_family = AF_UNIX;
+  if (snprintf(address.sun_path, sizeof(address.sun_path), "%s/../camera.sock", path::root()) >=
+      static_cast<int>(sizeof(address.sun_path))) return Sys::fail(d::ENAMETOOLONG_);
+  int fd = socket(AF_UNIX, SOCK_STREAM | ((flags & O_CLOEXEC) ? SOCK_CLOEXEC : 0), 0);
+  if (fd < 0) return host(fd);
+  if (connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
+    const int err = errno;
+    close(fd);
+    return Sys::fail(d::err(err));
+  }
+  ucred peer{};
+  socklen_t peer_len = sizeof(peer);
+  if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &peer_len) != 0 || peer.uid != getuid()) {
+    close(fd);
+    return Sys::fail(d::EACCES_);
+  }
+  const ssize_t sent = send(fd, &stream, sizeof(stream), MSG_NOSIGNAL);
+  if (sent != sizeof(stream)) {
+    const int err = sent < 0 ? errno : EIO;
+    close(fd);
+    return Sys::fail(d::err(err));
+  }
+  if ((flags & O_NONBLOCK) && fcntl(fd, F_SETFL, O_NONBLOCK) != 0) {
+    const int err = errno;
+    close(fd);
+    return Sys::fail(d::err(err));
+  }
+  return host(fd);
+}
+
 Sys do_open(int64_t dirfd, uint64_t p, int dflags, int mode) {
   char host_path[path::kMax];
   bool follow = !(dflags & (d::O_NOFOLLOW_ | d::O_SYMLINK_));
@@ -159,6 +195,8 @@ Sys do_open(int64_t dirfd, uint64_t p, int dflags, int mode) {
     ILOG(kPath, "open %s (disk image %s) -> %d", host_path, image, fd);
     return fd < 0 && errno == ENOENT ? Sys::fail(d::ENXIO_) : host(fd);
   }
+  if (!strcmp(host_path, "/dev/idroid-camera-stream")) return open_camera(lflags, 5);
+  if (!strcmp(host_path, "/dev/idroid-camera-front-stream")) return open_camera(lflags, 7);
   if (!strcmp(host_path, hostlink::kAudioDevice)) return host(hostlink::audio_open(lflags & O_CLOEXEC));
   if (!strcmp(host_path, hostlink::kMicDevice)) return host(hostlink::mic_open(lflags & O_CLOEXEC));
   if (!strcmp(host_path, hostlink::kCameraDevice)) return host(hostlink::camera_open(lflags & O_CLOEXEC));
@@ -466,12 +504,28 @@ Sys psynch_cvsignal(const uint64_t* a) {
   // pthread_cond_signal_thread_np does not advance U before entering the kernel.
   // Publish the signaller's L before waking: a waiter may have released its
   // mutex and sampled U without having reached FUTEX_WAIT yet.
-  uint32_t* u = cv_useq(a[0]);
+  if (!vm::range_in_guest(a[0], 48)) return Sys::fail(d::EFAULT_);
+  uint32_t bits = 0;
+  iovec local{&bits, sizeof bits}, remote{reinterpret_cast<void*>(a[0] + 12), sizeof bits};
+  if (process_vm_readv(getpid(), &local, 1, &remote, 1, 0) != sizeof bits) return Sys::fail(d::EFAULT_);
+  uint64_t u_addr = a[0] + (((bits >> 29) & 1) ? 24 : 32);
+  if ((u_addr & 3) || !vm::range_in_guest(u_addr, 4)) return Sys::fail(d::EFAULT_);
+  uint32_t* u = reinterpret_cast<uint32_t*>(u_addr);
+
   uint32_t seen = static_cast<uint32_t>(a[2]);
   uint32_t limit = static_cast<uint32_t>(a[1]) & ~0xffu;
-  while (static_cast<int32_t>(limit - seen) > 0 &&
-         !__atomic_compare_exchange_n(u, &seen, limit, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {}
-  return psynch_cvwake(a[0], true);
+  for (int faults = 0; static_cast<int32_t>(limit - seen) > 0;) {
+    int r = idroid_guest_cas32(u, &seen, limit);
+    if (r > 0) break;
+    if (r < 0) {
+      // Retry briefly in case another thread concurrently restored a CoW snapshot page
+      // right before our fault reached memobj::on_write_fault().
+      if (++faults >= 3) return Sys::fail(d::EFAULT_);
+      sched_yield();
+    }
+  }
+  syscall(SYS_futex, u, FUTEX_WAKE, INT32_MAX, nullptr, nullptr, 0);
+  return Sys::ok(0);
 }
 
 // psynch mutexes (fairshare and firstfit policies, chosen per mutex). The userspace side
@@ -1227,9 +1281,25 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       // As XNU (tests/abi/mincore.c): no address is refused, not even one no process can
       // have; a page nothing is mapped at reads as MINCORE_ANONYMOUS (0x80) alone.
       // (libsqlite3 checks callers' function pointers this way before it calls them.)
-      uint64_t lo = vm::round_down(a[0]), hi = vm::round_up(a[0] + a[1]);
-      uint64_t pages = hi > lo ? (hi - lo) / vm::kPage : 0;
-      if (pages && !vm::range_in_guest(a[2], pages)) return Sys::fail(d::EFAULT_);
+      // A range whose end wraps, by its length or by the end's rounding to a page, is
+      // EINVAL; a vector that cannot be written is EFAULT, wherever the range is.
+      if (!a[1]) return Sys::ok();
+      uint64_t end = a[0] + a[1];
+      uint64_t lo = vm::round_down(a[0]), hi = vm::round_up(end);
+      if (end < a[0] || hi < end) return Sys::fail(d::EINVAL_);
+      uint64_t pages = (hi - lo) / vm::kPage;
+      // The bytes go out as XNU's copyout would write them: memory of the guest's that is
+      // not there, or not writable, is the caller's EFAULT and no fault of ikernel's (a
+      // copy-on-write snapshot is write-protected until written: memobj::prepare_write).
+      auto copy_out = [](uint64_t dst, const uint8_t* src, size_t n) {
+        if (!vm::range_in_guest(dst, n)) return false;
+        iovec local{const_cast<uint8_t*>(src), n}, remote{reinterpret_cast<void*>(dst), n};
+        auto write = [&] { return process_vm_writev(getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(n); };
+        return write() || (memobj::prepare_write(dst, n) && write());
+      };
+      uint8_t out[256];
+      size_t filled = 0;
+      uint64_t written = 0;
       long host_page = sysconf(_SC_PAGESIZE);
       uint64_t per = vm::kPage / static_cast<uint64_t>(host_page);  // host pages in a guest page
       for (uint64_t i = 0; i < pages; ++i) {
@@ -1249,7 +1319,12 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
             }
           }
         }
-        *gp<uint8_t>(a[2] + i) = mapped ? (in ? 1 : 0) : 0x80;
+        out[filled++] = mapped ? (in ? 1 : 0) : 0x80;
+        if (filled == sizeof out || i + 1 == pages) {
+          if (!copy_out(a[2] + written, out, filled)) return Sys::fail(d::EFAULT_);
+          written += filled;
+          filled = 0;
+        }
       }
       return Sys::ok();
     }
