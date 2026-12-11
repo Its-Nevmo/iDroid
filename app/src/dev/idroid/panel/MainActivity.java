@@ -49,6 +49,7 @@ public final class MainActivity extends Activity {
             return;
         }
         BatteryLink.start(this);  // the phone's battery, for the iOS running here
+        WifiLink.start(this);     // the phone's Wi-Fi, for iOS's en0 bridge
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         // The whole screen above Android's navigation bar, which stays shown (a swipe from
         // the bottom edge belongs to iOS's home indicator, not to a hidden bar), under the

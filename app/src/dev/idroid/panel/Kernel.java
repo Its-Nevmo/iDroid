@@ -61,6 +61,8 @@ final class Kernel {
         cmd.add(new File(home, "root").getPath());
         cmd.add("--battery-socket");
         cmd.add(BatteryLink.socketPath(c).getPath());
+        cmd.add("--wifi-socket");
+        cmd.add(WifiLink.socketPath(c).getPath());
         GuestFiles.install(c, new File(home, "root"));  // the speaker's driver, the app installer, an 8-bit framebuffer
         Locales.apply(c, new File(home, "root"));  // Android's time zone, languages, clock format
         firstBootOnCpu = Setup.firstBoot(c) && Gpu.wanted(c, home);

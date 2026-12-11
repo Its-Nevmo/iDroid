@@ -129,6 +129,11 @@ void battery_after_fork(bool child);
 // does not serve them must not keep their ports).
 void listen_before_fork();
 void listen_after_fork(bool child);
+// Serves the Wi-Fi link from the first process: Android's WifiLink writes 88-byte
+// 'IDWF' records (4-byte magic + wifi::Report) whenever host Wi-Fi state changes.
+bool serve_wifi(const char* path);
+void wifi_before_fork();
+void wifi_after_fork(bool child);
 
 // The panel is switched on or off (it starts on).
 void power(bool on);
