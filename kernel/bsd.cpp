@@ -1604,12 +1604,12 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       }
       return Sys::fail(d::ETIMEDOUT_);
     }
-    case B_gettid: {
-      // gettid(uid*, gid*): per-thread credentials; none set
-      if (a[0]) { int32_t m = -1; memcpy(gp<uint8_t>(a[0]), &m, 4); }
-      if (a[1]) { int32_t m = -1; memcpy(gp<uint8_t>(a[1]), &m, 4); }
+    case B_gettid:
+      // gettid(uid*, gid*): a thread's assumed credentials (pthread_setugid_np). No thread
+      // has any here, and XNU answers ESRCH then before it copies anything out: nothing is
+      // written. (Writing -1 through the pointers took ikernel down with the guest where a
+      // caller passed something else, tiann/iDroid#465 and #461.)
       return Sys::fail(d::ESRCH_);
-    }
     case B_psynch_mutexwait: return psynch_mutexwait(a[0]);
     case B_psynch_mutexdrop: return psynch_mutexdrop(a[0]);
     case B_psynch_cvwait: return psynch_cvwait(a);
