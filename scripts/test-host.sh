@@ -33,6 +33,8 @@ if [ -x "$CXX" ]; then
     tests/host/iotest.cpp kernel/bsd_io.cpp kernel/darwin.cpp kernel/path.cpp -o build/host/iotest
   "$CXX" --target=aarch64-linux-android33 -std=gnu++20 -O2 -static -fno-exceptions -fno-rtti \
     tests/host/exctest.cpp kernel/exc.cpp -o build/host/exctest
+  "$CXX" --target=aarch64-linux-android33 -std=gnu++20 -O2 -static -fno-exceptions -fno-rtti \
+    tests/host/msgtest.cpp kernel/ipc.cpp kernel/shm.cpp -o build/host/msgtest
 elif [ "$1" = build ] || [ "$TARGET" != local ]; then
   echo "test-host.sh: no NDK ($NDK)" >&2
   exit 1
@@ -63,12 +65,17 @@ if [ "$TARGET" = local ] && [ ! -x build/host/exctest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
     tests/host/exctest.cpp kernel/exc.cpp -o build/host/exctest
 fi
+if [ "$TARGET" = local ] && [ ! -x build/host/msgtest ]; then
+  "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
+    tests/host/msgtest.cpp kernel/ipc.cpp kernel/shm.cpp -o build/host/msgtest
+fi
 [ "$1" = build ] && exit 0
 if [ "$TARGET" = local ]; then
   . scripts/device.sh
   chmod 755 build/host/locktest build/host/pathtest build/host/fdtest build/host/stattest build/host/xattrtest build/host/signtest
   chmod 755 build/host/locktest build/host/pathtest build/host/fdtest build/host/stattest build/host/xattrtest build/host/iotest
   chmod 755 build/host/locktest build/host/pathtest build/host/fdtest build/host/stattest build/host/xattrtest build/host/exctest
+  chmod 755 build/host/locktest build/host/pathtest build/host/fdtest build/host/stattest build/host/xattrtest build/host/msgtest
   build/host/pathtest
   build/host/fdtest
   build/host/iotest
@@ -81,6 +88,8 @@ adb push -q build/host/locktest build/host/pathtest build/host/fdtest build/host
 adb push -q build/host/locktest build/host/pathtest build/host/fdtest build/host/stattest build/host/xattrtest build/host/iotest /data/local/tmp/idroid/ >/dev/null
   build/host/exctest
 adb push -q build/host/locktest build/host/pathtest build/host/fdtest build/host/stattest build/host/xattrtest build/host/exctest /data/local/tmp/idroid/ >/dev/null
+  build/host/msgtest
+adb push -q build/host/locktest build/host/pathtest build/host/fdtest build/host/stattest build/host/xattrtest build/host/msgtest /data/local/tmp/idroid/ >/dev/null
 adb shell /data/local/tmp/idroid/pathtest
 adb shell /data/local/tmp/idroid/fdtest
 adb shell /data/local/tmp/idroid/iotest
@@ -88,4 +97,5 @@ adb shell /data/local/tmp/idroid/stattest
 adb shell /data/local/tmp/idroid/xattrtest
 adb shell /data/local/tmp/idroid/signtest
 adb shell /data/local/tmp/idroid/exctest
+adb shell /data/local/tmp/idroid/msgtest
 adb shell /data/local/tmp/idroid/locktest
