@@ -38,7 +38,7 @@ public final class MainActivity extends Activity {
     private HomeReady homeReady;
     /** The host bridges in iOS's userland (guest/hostd); features register their files on it. */
     private HostBridge host;
-    private boolean askedNotifications;  // asked once: a refusal is not asked again by this activity
+    private boolean askedPermissions;  // asked once: a refusal is not asked again by this activity
     private boolean watch;
     private boolean mac;
     private MacControls macControls;
@@ -480,14 +480,23 @@ public final class MainActivity extends Activity {
         if (host != null) {
             host.start();
             Notifications.start(this, true);  // iOS's notifications go to the shade while it is not shown
-            if (!Notifications.permitted(this) && !askedNotifications) {
-                askedNotifications = true;
-                requestPermissions(new String[] {android.Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATIONS_REQUEST);
+            new Thread(() -> IosApps.publish(app), "apps").start();  // iOS's apps in iDroid's long-press menu
+            PhotosOut.start(this);  // iOS's new photos and screenshots in Android's gallery
+            ContactsSync.start(this);  // Android's contacts in iOS's Contacts (with the permission)
+            CalendarSync.start(this);  // Android's events in iOS's Calendar (with the permission)
+            // Asked together, once: what a refusal leaves out is not asked again by this activity.
+            java.util.ArrayList<String> ask = new java.util.ArrayList<>();
+            if (!Notifications.permitted(this)) ask.add(android.Manifest.permission.POST_NOTIFICATIONS);
+            if (!ContactsSync.permitted(this)) ask.add(android.Manifest.permission.READ_CONTACTS);
+            if (!CalendarSync.permitted(this)) ask.add(android.Manifest.permission.READ_CALENDAR);
+            if (!ask.isEmpty() && !askedPermissions) {
+                askedPermissions = true;
+                requestPermissions(ask.toArray(new String[0]), HOST_REQUEST);
             }
         }
     }
 
-    private static final int NOTIFICATIONS_REQUEST = 72;
+    private static final int HOST_REQUEST = 72;
 
     /**
      * The phone's ringer mode, as iOS's ring/silent switch: silent or vibrate is the switch at
@@ -554,6 +563,10 @@ public final class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
+        if (request == HOST_REQUEST) {  // each starts only with its permission
+            ContactsSync.start(this);
+            CalendarSync.start(this);
+        }
         if (request == CameraLink.REQUEST && camera != null)
             camera.permissionResult(results.length != 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED);
     }

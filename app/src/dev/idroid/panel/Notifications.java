@@ -97,9 +97,11 @@ final class Notifications implements HostBridge.Handler {
     private void post(NotificationManager nm, int id, String section, String app, String title, String subtitle, String message) {
         nm.createNotificationChannel(new NotificationChannel(CHANNEL, context.getString(R.string.ios_notification_channel),
                 NotificationManager.IMPORTANCE_HIGH));
-        // A tap opens iOS.
-        Intent target = new Intent(context, MainActivity.class)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        // A tap opens the app it is from (IosApps), or iOS as it is.
+        Intent target = IosApps.off(context) || section.isEmpty()
+                ? new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                : new Intent(context, IosApps.Launch.class).setAction(Intent.ACTION_VIEW)
+                        .putExtra(IosApps.EXTRA_BUNDLE, section).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         PendingIntent open = PendingIntent.getActivity(context, id, target,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         String head = !title.isEmpty() ? title : app;
@@ -113,6 +115,7 @@ final class Notifications implements HostBridge.Handler {
                 .setAutoCancel(true)
                 .setContentIntent(open)
                 .setGroup(section.isEmpty() ? null : "ios:" + section)
+                .setLargeIcon(section.isEmpty() ? null : IosApps.icon(context, section))
                 .build();
         nm.notify(id, n);
     }
