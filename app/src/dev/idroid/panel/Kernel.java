@@ -253,6 +253,7 @@ final class Kernel {
         while (panelAnswers() && android.os.SystemClock.uptimeMillis() < deadline)
             android.os.SystemClock.sleep(50);
         Device.select(c, d);
+        Alarms.schedule(c);  // the new device's alarms, none for one without them
     }
 
     /** Finish a requested restart even if its activity goes away while the guest stops. */
