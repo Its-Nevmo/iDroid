@@ -31,6 +31,7 @@ static NSObject* g_saver;
 static bool g_tried;
 static int g_want = -1;  // 1 on, 0 off; -1: nothing said yet
 static int g_left;
+static char g_text[64];  // the app's line being applied (idhost_applied once it holds)
 
 static NSObject* saver(void) {
   if (g_saver || g_tried) return g_saver;
@@ -65,6 +66,7 @@ static void settle(void) {
   int now = current(s);
   if (now == g_want) {
     g_left = 0;
+    idhost_applied(kFile, g_text);
     return;
   }
   id error = nil;
@@ -72,7 +74,10 @@ static void settle(void) {
   int after = current(s);
   idhost_log(kName, "%d -> %d: %s, now %d%s%s", now, g_want, ok ? "accepted" : "refused", after,
              error ? ": " : "", error ? [[error description] UTF8String] : "");
-  if (after == g_want) g_left = 0;
+  if (after == g_want) {
+    g_left = 0;
+    idhost_applied(kFile, g_text);
+  }
   else if (--g_left == 0) idhost_log(kName, "iOS keeps %d; giving up until Android changes", after);
 }
 
@@ -82,7 +87,8 @@ static void start(dispatch_queue_t queue) {
     char word[8];
     if (sscanf(text, "%d %7s", &version, word) != 2 || version != 1) return;
     int want = !strcmp(word, "on") ? 1 : !strcmp(word, "off") ? 0 : -1;
-    if (want < 0) return;
+    if (want < 0 || !idhost_is_new(kFile, text)) return;
+    snprintf(g_text, sizeof g_text, "%s", text);
     g_want = want;
     g_left = kTries;
     settle();

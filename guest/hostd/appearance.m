@@ -35,6 +35,7 @@ static NSObject* g_mode;
 static bool g_tried;
 static long long g_want;  // what Android said last (0: nothing yet)
 static int g_left;        // tries left at setting it
+static char g_text[64];   // the app's line being applied (idhost_applied once it holds)
 
 static NSObject* style_mode(void) {
   if (g_mode || g_tried) return g_mode;
@@ -66,12 +67,16 @@ static void settle(void) {
   long long now = [mode modeValue];
   if (now == g_want) {
     g_left = 0;
+    idhost_applied(kFile, g_text);
     return;
   }
   [mode setModeValue:g_want];
   long long after = [mode modeValue];
   idhost_log(kName, "%lld -> %lld: now %lld", now, g_want, after);
-  if (after == g_want) g_left = 0;
+  if (after == g_want) {
+    g_left = 0;
+    idhost_applied(kFile, g_text);
+  }
   else if (--g_left == 0) idhost_log(kName, "iOS keeps %lld; giving up until Android changes", after);
 }
 
@@ -84,7 +89,8 @@ static void start(dispatch_queue_t queue) {
       return;
     }
     long long want = !strcmp(style, "dark") ? kModeDark : !strcmp(style, "light") ? kModeLight : 0;
-    if (!want) return;
+    if (!want || !idhost_is_new(kFile, text)) return;
+    snprintf(g_text, sizeof g_text, "%s", text);
     g_want = want;
     g_left = kTries;
     settle();
