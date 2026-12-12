@@ -38,6 +38,7 @@ public final class MainActivity extends Activity {
     private HomeReady homeReady;
     /** The host bridges in iOS's userland (guest/hostd); features register their files on it. */
     private HostBridge host;
+    private SystemModes modes;  // iOS's Low Power Mode, Do Not Disturb and appearance follow Android's
     private boolean askedNotifications;  // asked once: a refusal is not asked again by this activity
     private boolean watch;
     private boolean mac;
@@ -102,6 +103,7 @@ public final class MainActivity extends Activity {
             host = new HostBridge(this);
             host.on(Brightness.FILE, new Brightness(this));  // iOS's brightness slider is this screen's
             host.on(Alarms.FILE, new Alarms(this));  // iOS's alarms ring on Android when iOS is not running
+            modes = new SystemModes(this, host);
         }
         if (watch) setContentView(withWatchCase(panel));
         else if (mac) setContentView(withMacControls(panel));
@@ -479,6 +481,7 @@ public final class MainActivity extends Activity {
         startLink.ringer(audio.getRingerMode() == android.media.AudioManager.RINGER_MODE_NORMAL);
         if (host != null) {
             host.start();
+            modes.start();
             Notifications.start(this, true);  // iOS's notifications go to the shade while it is not shown
             if (!Notifications.permitted(this) && !askedNotifications) {
                 askedNotifications = true;
@@ -582,8 +585,17 @@ public final class MainActivity extends Activity {
     }
 
     @Override
+    public void onConfigurationChanged(android.content.res.Configuration config) {
+        super.onConfigurationChanged(config);
+        if (modes != null) modes.appearance(config);  // Android's night mode (configChanges has uiMode)
+    }
+
+    @Override
     protected void onStop() {
-        if (host != null) host.stop();
+        if (host != null) {
+            host.stop();
+            modes.stop();
+        }
         Notifications.shown(false);
         if (camera != null) { camera.close(); camera = null; }
         if (haptics != null) { haptics.close(); haptics = null; }
