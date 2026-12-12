@@ -22,7 +22,9 @@ import java.util.Locale;
  * /private/var/idroid/location in the root, where the location bridge in iOS
  * (guest/location/idroid-locationd.m, which has the format) hands them to locationd.
  * A file, not a message: the bridge has the last fix whenever it starts. Runs while the
- * screen is shown, with the location permission (MainActivity asks for it).
+ * screen is shown, with the location permission (MainActivity asks for it). When it stops, or
+ * has no permission, the file says so ("0 SEQ"), and the bridge ends the simulated location:
+ * iOS is not left with a place the phone no longer vouches for.
  */
 final class Location {
     private static final String TAG = "iDroid";
@@ -33,18 +35,23 @@ final class Location {
      * nothing new.
      */
     private static final float MIN_METRES = 10;
+    /** Android's last known fix is used at start only if it is younger than this. */
+    private static final long LAST_KNOWN_MAX_AGE_NS = 2 * 60 * 1_000_000_000L;
 
     private final File file, fresh;
     private final LocationManager manager;
     private HandlerThread thread;
     private LocationListener listener;
     private long seq;  // grows across app processes too: the bridge skips a fix it has had
+    private long lastNanos = Long.MIN_VALUE;  // elapsed realtime of the fix written last
 
     Location(Context c) {
         File dir = new File(Kernel.home(c), "root/private/var/idroid");
         file = new File(dir, "location");
         fresh = new File(dir, "location.new");
         manager = (LocationManager) c.getSystemService(Context.LOCATION_SERVICE);
+        // A fix left by an app process that was killed, not stopped, is not iOS's location now.
+        if (file.exists()) off();
     }
 
     static boolean permitted(Context c) {
@@ -54,7 +61,12 @@ final class Location {
 
     @SuppressWarnings("MissingPermission")  // permitted() first
     synchronized void start(Context c) {
-        if (listener != null || manager == null || !permitted(c)) return;
+        if (listener != null) return;
+        if (manager == null || !permitted(c)) {
+            off();
+            return;
+        }
+        lastNanos = Long.MIN_VALUE;
         thread = new HandlerThread("location");
         thread.start();
         Handler handler = new Handler(thread.getLooper());
@@ -80,7 +92,8 @@ final class Location {
                 manager.requestLocationUpdates(provider, INTERVAL_MS, MIN_METRES, listener, thread.getLooper());
                 any = true;
                 android.location.Location last = manager.getLastKnownLocation(provider);
-                if (last != null) handler.post(() -> write(last));
+                if (last != null && android.os.SystemClock.elapsedRealtimeNanos() - last.getElapsedRealtimeNanos() <= LAST_KNOWN_MAX_AGE_NS)
+                    handler.post(() -> write(last));
             } catch (IllegalArgumentException | SecurityException e) {
                 Log.w(TAG, "no location from " + provider, e);
             }
@@ -88,20 +101,36 @@ final class Location {
         if (!any) stop();
     }
 
+    /** Stops collecting and tells the bridge there is no fix any more. */
     synchronized void stop() {
         if (listener != null && manager != null) manager.removeUpdates(listener);
         listener = null;
         if (thread != null) thread.quitSafely();
         thread = null;
+        off();
     }
 
-    private void write(android.location.Location l) {
+    private synchronized void off() {
+        seq = Math.max(seq + 1, System.currentTimeMillis());
+        put(String.format(Locale.ROOT, "0 %d\n", seq));
+    }
+
+    private synchronized void write(android.location.Location l) {
+        if (listener == null) return;  // a posted last-known fix after stop()
+        // Providers and the last known fix can arrive out of order: an older fix never
+        // replaces a newer one.
+        long nanos = l.getElapsedRealtimeNanos();
+        if (nanos <= lastNanos) return;
+        lastNanos = nanos;
         double vacc = l.hasVerticalAccuracy() && l.hasAltitude() ? l.getVerticalAccuracyMeters() : -1;
         seq = Math.max(seq + 1, System.currentTimeMillis());
-        String line = String.format(Locale.ROOT, "1 %d %.7f %.7f %.1f %.1f %.1f %.2f %.1f\n",
-                seq, l.getLatitude(), l.getLongitude(), l.hasAltitude() ? l.getAltitude() : 0.0,
+        put(String.format(Locale.ROOT, "2 %d %d %.7f %.7f %.1f %.1f %.1f %.2f %.1f\n",
+                seq, l.getTime(), l.getLatitude(), l.getLongitude(), l.hasAltitude() ? l.getAltitude() : 0.0,
                 l.hasAccuracy() ? l.getAccuracy() : -1.0, vacc,
-                l.hasSpeed() ? l.getSpeed() : -1.0, l.hasBearing() ? l.getBearing() : -1.0);
+                l.hasSpeed() ? l.getSpeed() : -1.0, l.hasBearing() ? l.getBearing() : -1.0));
+    }
+
+    private void put(String line) {
         try {
             file.getParentFile().mkdirs();
             try (FileOutputStream out = new FileOutputStream(fresh)) {

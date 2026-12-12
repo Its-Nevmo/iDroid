@@ -5,9 +5,11 @@
 //
 // The app (app/src/.../Location.java) writes the latest fix to kFix, one line of text,
 // replaced whole (written beside it and renamed):
-//   1 SEQ LATITUDE LONGITUDE ALTITUDE HACC VACC SPEED COURSE
-// degrees, metres, metres a second and degrees from north; a negative accuracy, speed or
-// course is unknown (an unknown altitude goes with a negative VACC). SEQ grows with each fix.
+//   2 SEQ TIME LATITUDE LONGITUDE ALTITUDE HACC VACC SPEED COURSE
+// TIME is when Android measured it (milliseconds since 1970); degrees, metres, metres a second
+// and degrees from north; a negative accuracy, speed or course is unknown (an unknown altitude
+// goes with a negative VACC). SEQ grows with each line. When the app stops collecting, or has
+// no permission, the line is "0 SEQ": the simulated location ends.
 //
 // There is no GPS behind the firmware's own path (AppleSPU and the sensor hub), so the fixes
 // go in as simulated ones: CLSimulationManager, CoreLocation's private class that Xcode's
@@ -21,10 +23,14 @@
 #import <Foundation/Foundation.h>
 #include <objc/runtime.h>
 #include <stdio.h>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 static const char kFix[] = "/private/var/idroid/location";
+// Made the one time this daemon turned Location Services on; after it, the switch in Settings
+// is the user's.
+static const char kServicesSet[] = "/private/var/idroid/location-services-set";
 
 // CoreLocation's private interface, looked up when used: a firmware that lacks any of it is
 // said in the log, not a crash.
@@ -44,23 +50,27 @@ static NSObject* g_simulation;
 static long long g_seq = -1;
 static CLLocation* g_last;      // the fix locationd simulates now
 static NSDate* g_last_at;
+static CLLocation* g_pending;   // a newer fix held back (too near g_last), delivered once g_last ages
 
 // A fix replaces the simulated one only when it has moved, or the one simulated has aged:
 // every replacement stops and restarts locationd's simulation, which its clients see as the
 // location going away and coming back, and Android gives a fix a second.
-static const CLLocationDistance kMinMove = 25;  // metres
+static const CLLocationDistance kMinMove = 10;  // metres, as the app's (Location.MIN_METRES)
 static const NSTimeInterval kMaxAge = 60;       // seconds
 
 static NSObject* simulation(void) {
   if (g_simulation) return g_simulation;
-  // A phone restored without Setup Assistant has Location Services off.
-  if ([CLLocationManager respondsToSelector:@selector(setLocationServicesEnabled:)]) {
-    if (![CLLocationManager locationServicesEnabled]) {
+  // A phone restored without Setup Assistant has Location Services off: turned on once, at
+  // the first fix; a user who turns them off later keeps them off.
+  if (access(kServicesSet, F_OK) != 0) {
+    if (![CLLocationManager respondsToSelector:@selector(setLocationServicesEnabled:)]) {
+      fprintf(stderr, "idroid-locationd: no +[CLLocationManager setLocationServicesEnabled:]\n");
+    } else if (![CLLocationManager locationServicesEnabled]) {
       [CLLocationManager setLocationServicesEnabled:YES];
       fprintf(stderr, "idroid-locationd: Location Services turned on\n");
     }
-  } else {
-    fprintf(stderr, "idroid-locationd: no +[CLLocationManager setLocationServicesEnabled:]\n");
+    int fd = open(kServicesSet, O_WRONLY | O_CREAT, 0644);
+    if (fd >= 0) close(fd);
   }
   Class cls = NSClassFromString(@"CLSimulationManager");
   SEL needed[] = {@selector(stopLocationSimulation), @selector(clearSimulatedLocations),
@@ -79,63 +89,85 @@ static NSObject* simulation(void) {
   return g_simulation;
 }
 
-// The fix in kFix if it is a new one: NO when there is none, it cannot be read, or it is the
-// one delivered last.
-static BOOL read_fix(long long* seq, double v[7]) {
+typedef enum { kNothing, kNewFix, kOff } Read;
+
+// What kFix says, if it is new: kNewFix with a fix, kOff when the app has no fix any more,
+// kNothing when it is unchanged, unreadable, or the line handled last.
+static Read read_fix(long long* seq, double* at, double v[7]) {
   // The file is replaced whole for each fix: one unchanged since the last look is not read.
   static struct timespec seen;
   static off_t seen_size = -1;
   struct stat st;
-  if (stat(kFix, &st) != 0) return NO;
+  if (stat(kFix, &st) != 0) return kNothing;
   if (st.st_mtimespec.tv_sec == seen.tv_sec && st.st_mtimespec.tv_nsec == seen.tv_nsec && st.st_size == seen_size)
-    return NO;
+    return kNothing;
   seen = st.st_mtimespec;
   seen_size = st.st_size;
   FILE* f = fopen(kFix, "r");
-  if (!f) return NO;
-  int version = 0;
-  int n = fscanf(f, "%d %lld %lf %lf %lf %lf %lf %lf %lf", &version, seq, &v[0], &v[1], &v[2], &v[3],
-                 &v[4], &v[5], &v[6]);
+  if (!f) return kNothing;
+  int version = -1;
+  int n = fscanf(f, "%d %lld", &version, seq);
+  if (n == 2 && version == 2)
+    n += fscanf(f, "%lf %lf %lf %lf %lf %lf %lf %lf", at, &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6]);
   fclose(f);
-  if (n != 9 || version != 1 || *seq == g_seq) return NO;
-  if (!(v[0] >= -90 && v[0] <= 90 && v[1] >= -180 && v[1] <= 180)) return NO;
-  return YES;
+  if (n < 2 || *seq == g_seq) return kNothing;
+  if (version == 0) return kOff;
+  if (version != 2 || n != 10) return kNothing;
+  if (!(v[0] >= -90 && v[0] <= 90 && v[1] >= -180 && v[1] <= 180)) return kNothing;
+  return kNewFix;
 }
 
-static void deliver(void) {
-  long long seq;
-  double v[7];
-  if (!read_fix(&seq, v)) return;
-  NSObject* sim = simulation();
-  if (!sim) {
-    g_seq = seq;  // said once in the log; the next fix tries again
-    return;
-  }
-  CLLocationCoordinate2D where = CLLocationCoordinate2DMake(v[0], v[1]);
-  if (g_last) {
-    CLLocation* here = [[CLLocation alloc] initWithLatitude:v[0] longitude:v[1]];
-    if ([here distanceFromLocation:g_last] < kMinMove && -[g_last_at timeIntervalSinceNow] < kMaxAge) {
-      g_seq = seq;  // the same place: locationd keeps what it has
-      return;
-    }
-  }
-  CLLocation* fix = [[CLLocation alloc] initWithCoordinate:where
-                                                  altitude:v[2]
-                                        horizontalAccuracy:v[3] >= 0 ? v[3] : 65
-                                          verticalAccuracy:v[4]
-                                                    course:v[6]
-                                                     speed:v[5]
-                                                 timestamp:[NSDate date]];
+static void simulate(NSObject* sim, CLLocation* fix) {
   // As the developer tools do for each new place: the last one goes, this one comes.
   [sim stopLocationSimulation];
   [sim clearSimulatedLocations];
   [sim appendSimulatedLocation:fix];
   [sim flush];
   [sim startLocationSimulation];
-  if (g_seq < 0) fprintf(stderr, "idroid-locationd: first fix delivered (seq %lld)\n", seq);
-  g_seq = seq;
   g_last = fix;
   g_last_at = [NSDate date];
+  g_pending = nil;
+}
+
+static void deliver(void) {
+  long long seq;
+  double at = 0, v[7];
+  Read r = read_fix(&seq, &at, v);
+  if (r == kNothing) {
+    // A fix held back because it was near the last is delivered once the last has aged.
+    if (g_pending && g_simulation && -[g_last_at timeIntervalSinceNow] >= kMaxAge) simulate(g_simulation, g_pending);
+    return;
+  }
+  g_seq = seq;
+  if (r == kOff) {
+    g_pending = nil;
+    if (g_last && g_simulation) {
+      [g_simulation stopLocationSimulation];
+      [g_simulation clearSimulatedLocations];
+      [g_simulation flush];
+      fprintf(stderr, "idroid-locationd: no fix from the app; simulation ended\n");
+    }
+    g_last = nil;
+    g_last_at = nil;
+    return;
+  }
+  NSObject* sim = simulation();
+  if (!sim) return;  // said once in the log; the next fix tries again
+  NSDate* when = at > 0 ? [NSDate dateWithTimeIntervalSince1970:at / 1000] : [NSDate date];
+  CLLocation* fix = [[CLLocation alloc] initWithCoordinate:CLLocationCoordinate2DMake(v[0], v[1])
+                                                  altitude:v[2]
+                                        horizontalAccuracy:v[3] >= 0 ? v[3] : 65
+                                          verticalAccuracy:v[4]
+                                                    course:v[6]
+                                                     speed:v[5]
+                                                 timestamp:when];
+  if (g_last && [fix distanceFromLocation:g_last] < kMinMove && -[g_last_at timeIntervalSinceNow] < kMaxAge) {
+    g_pending = fix;  // the same place for now: locationd keeps what it has
+    return;
+  }
+  BOOL first = g_last == nil;
+  simulate(sim, fix);
+  if (first) fprintf(stderr, "idroid-locationd: fix delivered (seq %lld)\n", seq);
 }
 
 int main(void) {

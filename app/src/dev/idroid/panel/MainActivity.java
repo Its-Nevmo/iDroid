@@ -37,7 +37,6 @@ public final class MainActivity extends Activity {
     private GuestQuickActions quickActions;
     private HomeReady homeReady;
     private Location location;      // the phone's location, for iOS's (guest/location)
-    private boolean askedLocation;  // asked once: a refusal is not asked again by this activity
     private boolean watch;
     private boolean mac;
     private MacControls macControls;
@@ -474,15 +473,21 @@ public final class MainActivity extends Activity {
         startLink.ringer(audio.getRingerMode() == android.media.AudioManager.RINGER_MODE_NORMAL);
         if (location != null) {
             if (Location.permitted(this)) location.start(this);
-            else if (!askedLocation) {
-                askedLocation = true;
-                requestPermissions(new String[] {android.Manifest.permission.ACCESS_FINE_LOCATION,
-                        android.Manifest.permission.ACCESS_COARSE_LOCATION}, LOCATION_REQUEST);
+            else {
+                location.stop();  // says "no fix" to iOS
+                android.content.SharedPreferences prefs = getSharedPreferences("panel", MODE_PRIVATE);
+                // Asked once, ever: a refusal is not asked again (Settings grants it later).
+                if (!prefs.getBoolean(LOCATION_ASKED, false)) {
+                    prefs.edit().putBoolean(LOCATION_ASKED, true).apply();
+                    requestPermissions(new String[] {android.Manifest.permission.ACCESS_FINE_LOCATION,
+                            android.Manifest.permission.ACCESS_COARSE_LOCATION}, LOCATION_REQUEST);
+                }
             }
         }
     }
 
     private static final int LOCATION_REQUEST = 73;
+    private static final String LOCATION_ASKED = "location-asked";
 
     /**
      * The phone's ringer mode, as iOS's ring/silent switch: silent or vibrate is the switch at
