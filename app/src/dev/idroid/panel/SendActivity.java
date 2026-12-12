@@ -26,6 +26,12 @@ public final class SendActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // Recreated (the manifest keeps it through rotation and resizing; this is for the rest):
+        // the first instance's copy is still running, and the share is not taken twice.
+        if (savedInstanceState != null) {
+            finish();
+            return;
+        }
         if (Setup.needed(this)) {
             Toast.makeText(this, R.string.ipa_no_ios, Toast.LENGTH_LONG).show();
             finish();
