@@ -242,6 +242,7 @@ final class Kernel {
      */
     static synchronized void switchTo(Context c, Device d) {
         if (process == null) panelPort = savedPort(c);
+        Notifications.stop();  // its bridge watches the old device's files
         ExitReport.finish();
         killAll();
         stats = null;
