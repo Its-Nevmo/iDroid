@@ -44,13 +44,16 @@ final class NowPlaying implements HostBridge.Handler {
     private static volatile Supplier<PanelLink> link = () -> null;
 
     private final Context context;
+    private final File home;  // the device whose files the bridge watches
+    private final java.util.ArrayDeque<String> commands = new java.util.ArrayDeque<>();  // not yet seen by iOS, maybe
+    private long commandSeq;
     private final HostBridge bridge;
     private final File art;
     private final MediaSession session;
     private boolean playing;
     private boolean shown;     // the notification is up
     private long seq = -1;
-    private long artLength = -1;
+    private String artRevision;
     private Bitmap artwork;
     private AudioLink kept;    // the speaker's link, kept while iOS plays and the app is away
     private boolean away;      // the app is not on the screen
@@ -66,7 +69,8 @@ final class NowPlaying implements HostBridge.Handler {
     private NowPlaying(Context c) {
         context = c.getApplicationContext();
         bridge = new HostBridge(context);
-        art = new File(Kernel.home(context), "root/private/var/idroid/nowplaying-art");
+        home = Kernel.home(context);
+        art = new File(home, "root/private/var/idroid/nowplaying-art");
         session = new MediaSession(context, "iOS");
         session.setCallback(new MediaSession.Callback() {
             @Override public void onPlay() { send("play"); }
@@ -81,12 +85,40 @@ final class NowPlaying implements HostBridge.Handler {
         bridge.on(FILE, this);
     }
 
-    /** Starts watching, once a process; `panel` gives the panel link of the time, if any. */
+    /**
+     * Starts watching the current device's files, once a process (again after a device switch,
+     * which recreates the activity in the same process); `panel` gives the panel link of the
+     * activity on the screen, until detach.
+     */
     static synchronized void start(Context c, Supplier<PanelLink> panel) {
         link = panel;
+        if (instance != null && !instance.home.equals(Kernel.home(c))) stop();
         if (instance == null) {
             instance = new NowPlaying(c);
             instance.bridge.start();
+        }
+    }
+
+    /** The activity has left the screen: it is not held here, and commands go by file. */
+    static void detach() {
+        link = () -> null;
+    }
+
+    /**
+     * Ends watching (a device switch): the session, its notification and the speaker's link
+     * kept for it go; the next start binds the device then current.
+     */
+    static synchronized void stop() {
+        NowPlaying n = instance;
+        if (n == null) return;
+        instance = null;
+        synchronized (n) {
+            n.bridge.stop();
+            try { n.context.unregisterReceiver(n.buttons); } catch (IllegalArgumentException ignored) {}
+            if (n.kept != null) { n.kept.stop(); n.kept = null; }
+            NotificationManager nm = n.context.getSystemService(NotificationManager.class);
+            if (nm != null) nm.cancel(NOTIFICATION);
+            n.session.release();
         }
     }
 
@@ -117,7 +149,7 @@ final class NowPlaying implements HostBridge.Handler {
         }
     }
 
-    private void send(String cmd) {
+    private synchronized void send(String cmd) {
         PanelLink l = link.get();
         if (l != null && l.connected()) {
             int usage = cmd.equals("play") ? PanelLink.USAGE_PLAY
@@ -128,7 +160,17 @@ final class NowPlaying implements HostBridge.Handler {
             l.key(usage, true);
             l.key(usage, false);
         } else {
-            bridge.write("nowplaying-cmd", "1 " + System.currentTimeMillis() + " " + cmd + "\n");
+            // Queued, not replaced: iOS reads the file a few times a second and does every
+            // line newer than the last it did, so two quick presses are two commands. Lines
+            // older than ten seconds are dropped (iOS has done them, or will not).
+            long now = System.currentTimeMillis();
+            commandSeq = Math.max(commandSeq + 1, now);
+            commands.add("1 " + commandSeq + " " + cmd);
+            while (commands.size() > 16 || now - Long.parseLong(commands.peekFirst().split(" ")[1]) > 10_000)
+                commands.removeFirst();
+            StringBuilder b = new StringBuilder();
+            for (String line : commands) b.append(line).append('\n');
+            bridge.write("nowplaying-cmd", b.toString());
         }
     }
 
@@ -138,12 +180,11 @@ final class NowPlaying implements HostBridge.Handler {
         if (f.length < 9 || !f[0].equals("1")) return;
         long s;
         double duration, elapsed;
-        long artBytes;
+        String revision = f[8].trim();  // changes with the artwork's content; "0": none
         try {
             s = Long.parseLong(f[1]);
             duration = Double.parseDouble(f[6]);
             elapsed = Double.parseDouble(f[7]);
-            artBytes = Long.parseLong(f[8].trim());
         } catch (NumberFormatException e) {
             return;
         }
@@ -165,9 +206,9 @@ final class NowPlaying implements HostBridge.Handler {
             shown = false;
             return;
         }
-        if (artBytes != artLength) {
-            artLength = artBytes;
-            artwork = artBytes > 0 ? BitmapFactory.decodeFile(art.getPath()) : null;
+        if (!revision.equals(artRevision)) {
+            artRevision = revision;
+            artwork = !revision.equals("0") ? BitmapFactory.decodeFile(art.getPath()) : null;
         }
         MediaMetadata.Builder m = new MediaMetadata.Builder()
                 .putString(MediaMetadata.METADATA_KEY_TITLE, title)
@@ -184,7 +225,9 @@ final class NowPlaying implements HostBridge.Handler {
                         playing ? 1f : 0f, SystemClock.elapsedRealtime())
                 .build());
         session.setActive(true);
-        if (nm == null || !Notifications.permitted(context)) return;
+        // A media session's notification is posted even without POST_NOTIFICATIONS: Android 13+
+        // exempts it, and a refusal is caught below.
+        if (nm == null) return;
         nm.createNotificationChannel(new NotificationChannel(CHANNEL, context.getString(R.string.ios_media_channel),
                 NotificationManager.IMPORTANCE_LOW));
         PendingIntent open = PendingIntent.getActivity(context, 0, new Intent(context, MainActivity.class)

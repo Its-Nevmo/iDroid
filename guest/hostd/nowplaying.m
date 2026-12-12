@@ -5,15 +5,16 @@
 // Screen read, has the now-playing app's info; this module reads it every kPeriod seconds
 // and writes it to kFile when it changed:
 //   1 TAB SEQ TAB PLAYING TAB TITLE TAB ARTIST TAB ALBUM TAB DURATION TAB ELAPSED TAB ART
-// PLAYING 1 or 0, DURATION and ELAPSED in seconds (-1: not known), ART the length of the
-// artwork it wrote to kArtFile (0: none); in the texts a tab is a space and a line break one
+// PLAYING 1 or 0, DURATION and ELAPSED in seconds (-1: not known), ART a revision of the
+// artwork it wrote to kArtFile, which changes with its content (0: none); in the texts a tab is a space and a line break one
 // too. Nothing playing (no title): a line with PLAYING 0 and empty texts. The app
 // (NowPlaying.java) shows it as a media notification.
 //
 // The app's controls come back through kCommandFile when the panel link is not there to
-// carry them as media keys (the app is not on the screen):
+// carry them as media keys (the app is not on the screen), one line each, oldest first:
 //   1 SEQ play|pause|toggle|next|previous
-// and go to the now-playing app through MRMediaRemoteSendCommand.
+// SEQ grows; each line with a SEQ above the last one done goes to the now-playing app
+// through MRMediaRemoteSendCommand, in order, so two quick presses are two commands.
 #include "hostd.h"
 
 #include <dlfcn.h>
@@ -85,7 +86,7 @@ static void publish(NSDictionary* info, bool playing) {
   strcpy(g_last, key);
   char line[2048];
   snprintf(line, sizeof line, "1\t%lld\t%d\t%s\t%s\t%s\t%.1f\t%.1f\t%lu\n", ++g_seq, playing, title, artist, album,
-           duration, elapsed, (unsigned long)(art ? art.length : 0));
+           duration, elapsed, (unsigned long)art_hash);
   if (!idhost_write(kFile, line)) idhost_log(kName, "cannot write %s", kFile);
 }
 
@@ -102,14 +103,13 @@ static void poll_info(dispatch_queue_t queue) {
   });
 }
 
-static void command(const char* text) {
+static void command_line(const char* line, bool first_read) {
   int version = 0;
   long long seq = 0;
   char word[16];
-  if (sscanf(text, "%d %lld %15s", &version, &seq, word) != 3 || version != 1 || seq == g_command_seq) return;
-  bool first = g_command_seq < 0;
+  if (sscanf(line, "%d %lld %15s", &version, &seq, word) != 3 || version != 1 || seq <= g_command_seq) return;
   g_command_seq = seq;
-  if (first && time(NULL) * 1000LL - seq > 10000) return;  // from before this run: stale
+  if (first_read && time(NULL) * 1000LL - seq > 10000) return;  // from before this run: stale
   int cmd = !strcmp(word, "play")       ? kPlay
             : !strcmp(word, "pause")    ? kPause
             : !strcmp(word, "toggle")   ? kToggle
@@ -119,6 +119,15 @@ static void command(const char* text) {
   if (cmd < 0 || !g_send) return;
   Boolean ok = g_send(cmd, NULL);
   idhost_log(kName, "%s: %s", word, ok ? "sent" : "refused");
+}
+
+static void command(const char* text) {
+  bool first_read = g_command_seq < 0;
+  for (const char* line = text; line && *line;) {
+    command_line(line, first_read);
+    line = strchr(line, '\n');
+    if (line) line++;
+  }
 }
 
 static void start(dispatch_queue_t queue) {

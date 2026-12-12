@@ -179,7 +179,9 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
   to turn the screen. `locationd` is enabled again for this (on a phone only: a watch's
   registry has no motion services).
 - **Audio (`AudioLink.java`).** Plays speaker audio from the audio link through an Android
-  `AudioTrack` while the app is on screen. iOS controls its own volume with the volume keys,
+  `AudioTrack` while the app is on screen, and after it leaves the screen while iOS is playing
+  something (the now-playing module of `idroid-hostd` says so): `NowPlaying.java` keeps the
+  speaker's link until the playing stops, and Android's media controls bring it back. iOS controls its own volume with the volume keys,
   and Android's media volume scales on top.
 - **Haptics (`HapticLink.java`).** iOS synthesizes its haptics as a waveform and plays it on an
   audio device with the UID `Actuator`, which the speaker's driver has too (`guest/audio`). The

@@ -593,6 +593,7 @@ public final class MainActivity extends Activity {
         audio.unregisterAudioDeviceCallback(deviceCallback);
         unregisterReceiver(ringerMode);
         if (volume != null) volume.stop();
+        NowPlaying.detach();  // the stopped activity is not held by it
         if (sound != null && !NowPlaying.keep(sound)) sound.stop();  // while iOS plays, its sound goes on
         link.stop();
         if (homeReady != null) homeReady.stop();
