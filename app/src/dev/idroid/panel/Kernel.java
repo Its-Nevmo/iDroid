@@ -261,6 +261,16 @@ final class Kernel {
         boot(c);
     }
 
+    /**
+     * Whether iOS runs, started by this app process or an earlier one (whose panel port was
+     * saved). Not on the main thread: it may ask the panel's port.
+     */
+    static boolean running(Context c) {
+        Process p = process;
+        if (p != null) return p.isAlive();
+        return panelAnswers(savedPort(c));
+    }
+
     /** Powers the phone off: ends every guest process. */
     static synchronized void shutdown() {
         ExitReport.finish();
@@ -277,7 +287,10 @@ final class Kernel {
      * power state, 'IDPW', to a client at once (kernel/hostlink.cpp, serve_client).
      */
     private static boolean panelAnswers() {
-        int port = panelPort;
+        return panelAnswers(panelPort);
+    }
+
+    private static boolean panelAnswers(int port) {
         if (port <= 0) return false;
         try (Socket s = new Socket()) {
             s.connect(new InetSocketAddress("127.0.0.1", port), 300);
