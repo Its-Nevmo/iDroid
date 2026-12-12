@@ -30,7 +30,7 @@ Signed-off-by: Claude <noreply@anthropic.com>
  4 files changed, 163 insertions(+), 2 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
-index 1520ed1f2a9259a9bb05008b6b0bf6e37fafc256..cf0cef048857cbfee4c07202509f98f6f042a3e5 100644
+index 0ac8cfd5254f0299a3f8412e73ce2acd0ee46f17..99800a6a2db07ff52813542207006bb641648f24 100644
 --- a/crates/metal2vulkan-runtime/src/pass.rs
 +++ b/crates/metal2vulkan-runtime/src/pass.rs
 @@ -887,6 +887,10 @@ pub(crate) struct Pass {
@@ -44,7 +44,7 @@ index 1520ed1f2a9259a9bb05008b6b0bf6e37fafc256..cf0cef048857cbfee4c07202509f98f6
  }
  
  #[cfg(test)]
-@@ -1264,6 +1268,7 @@ impl Pass {
+@@ -1273,6 +1277,7 @@ impl Pass {
              resolving: any_resolve,
              positions: None,
              objects: None,
@@ -53,10 +53,10 @@ index 1520ed1f2a9259a9bb05008b6b0bf6e37fafc256..cf0cef048857cbfee4c07202509f98f6
          let colors = pass.colors.iter().flatten();
          let resolves = (any_resolve.then(|| colors.clone()).into_iter().flatten())
 diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
-index 01f3c21e687ce1f3b60acb929f66b2eebffdf46a..d49f87bdd07f691bcc87d00614a8f6814eafbf37 100644
+index e94549716a28bb5e2a2316b453fc65630a1aa513..9f3799bf18aeaa152b4ecc7d74dd6a2afb497e49 100644
 --- a/crates/metal2vulkan-runtime/src/render.rs
 +++ b/crates/metal2vulkan-runtime/src/render.rs
-@@ -2127,6 +2127,18 @@ fn is_in_place_only_refusal(error: &Error) -> bool {
+@@ -2139,6 +2139,18 @@ fn is_in_place_only_refusal(error: &Error) -> bool {
  }
  
  impl RenderCompiled {

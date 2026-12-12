@@ -61,6 +61,12 @@ public final class MainActivity extends Activity {
     }
 
 
+    private final Runnable reapplyImmersive = () -> {
+        if (!hasWindowFocus() || isFinishing() || isInMultiWindowMode()) return;
+        if (Build.VERSION.SDK_INT >= 30 && !shouldRehideSystemBarsApi30()) return;
+        applyImmersiveMode();
+    };
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -77,6 +83,7 @@ public final class MainActivity extends Activity {
             finishAndRemoveTask();
         });
         Kernel.onHalt = halt;
+        TorchLink.start(this);    // the phone's camera LED, for the iOS running here
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         // The whole screen above Android's navigation bar, which stays shown (a swipe from
         // the bottom edge belongs to iOS's home indicator, not to a hidden bar), under the
@@ -100,19 +107,17 @@ public final class MainActivity extends Activity {
         modes = new SystemModes(this, host, () -> link);
         host.on(Brightness.FILE, new Brightness(this));  // iOS's brightness slider is this screen's
         host.on(Alarms.FILE, new Alarms(this));  // iOS's alarms ring on Android when iOS is not running
-        android.widget.FrameLayout root = new android.widget.FrameLayout(this);
-        root.setBackgroundColor(0xff000000);
-        if (watch) root.addView(withWatchCase(panel)); else root.addView(panel);
-        if (android.os.Build.VERSION.SDK_INT >= 30) {
-            root.setOnApplyWindowInsetsListener((v, insets) -> {
-                android.graphics.Insets nav = insets.getInsets(WindowInsets.Type.navigationBars());
-                v.setPadding(nav.left, 0, nav.right, nav.bottom);
-                return insets;
-            });
+        // The watch's system has no daemon of ours to say its face is up (PanelView waits instead).
+        if (!watch) homeReady = new HomeReady(this, panel);
+        if (watch) setContentView(withWatchCase(panel));
+        else {
+            setContentView(panel);
+            if (hasPip(this)) panel.onLayout(this::updatePip);
         }
-        setContentView(root);
-        if (android.os.Build.VERSION.SDK_INT >= 34) followBackGestures();
-        else if (android.os.Build.VERSION.SDK_INT >= 33) takeBack();
+        if (Build.VERSION.SDK_INT >= 30) installImmersiveInsetsListener();
+        applyImmersiveMode();
+        if (Build.VERSION.SDK_INT >= 34) followBackGestures();
+        else if (Build.VERSION.SDK_INT >= 33) takeBack();
         if (savedInstanceState == null) Installer.handle(this, getIntent());  // IPA files (InstallActivity)
         UpdateCheck.onLaunch(this);  // a newer release on GitHub: offered in a dialog
     }
@@ -292,16 +297,163 @@ public final class MainActivity extends Activity {
         if (up) iosVolUp = down; else iosVolDown = down;
     }
 
+    /** Re-hides system bars if they stay visible unexpectedly, without fighting transient peeks or IME. */
+    @android.annotation.TargetApi(30)
+    private void installImmersiveInsetsListener() {
+        View decor = getWindow().getDecorView();
+        decor.setOnApplyWindowInsetsListener((v, insets) -> {
+            if (hasWindowFocus() && !isInMultiWindowMode()
+                    && (insets.isVisible(WindowInsets.Type.statusBars())
+                        || insets.isVisible(WindowInsets.Type.navigationBars()))
+                    && !insets.isVisible(WindowInsets.Type.ime())) {
+                v.removeCallbacks(reapplyImmersive);
+                v.postDelayed(reapplyImmersive, IMMERSIVE_REHIDE_DELAY_MS);
+            } else {
+                v.removeCallbacks(reapplyImmersive);
+            }
+            return v.onApplyWindowInsets(insets);
+        });
+    }
+
+    @android.annotation.TargetApi(30)
+    private boolean shouldRehideSystemBarsApi30() {
+        View decor = getWindow().peekDecorView();
+        WindowInsets insets = decor != null ? decor.getRootWindowInsets() : null;
+        if (insets == null) return true;
+        if (insets.isVisible(WindowInsets.Type.ime())) return false;
+        return insets.isVisible(WindowInsets.Type.statusBars())
+                || insets.isVisible(WindowInsets.Type.navigationBars());
+    }
+
+    /** Sticky immersive fullscreen: edge swipes reveal transient bars instead of exiting immediately. */
+    private void applyImmersiveMode() {
+        if (isFinishing() || isInPictureInPictureMode()) return;
+        View decor = getWindow().peekDecorView();
+        if (decor != null) decor.removeCallbacks(reapplyImmersive);
+        if (Build.VERSION.SDK_INT >= 30) applyImmersiveApi30();
+        else applyImmersiveLegacy();
+    }
+
+    @android.annotation.TargetApi(30)
+    private void applyImmersiveApi30() {
+        WindowInsetsController c = getWindow().getInsetsController();
+        if (c == null) return;
+        c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+        c.hide(WindowInsets.Type.systemBars());
+    }
+
+    @SuppressWarnings("deprecation")
+    private void applyImmersiveLegacy() {
+        getWindow().getDecorView().setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                | View.SYSTEM_UI_FLAG_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
+    }
+
+    static final String PIP = "picture-in-picture";
+    private boolean resumed;
+
+    static boolean hasPip(android.content.Context c) {
+        return c.getPackageManager().hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE);
+    }
+
+    private boolean wantsPip() {
+        return getSharedPreferences("panel", MODE_PRIVATE).getBoolean(PIP, false);
+    }
+
+    // Use the displayed panel, excluding any letterboxing. The guest keeps its boot geometry.
+    private android.app.PictureInPictureParams pipParams() {
+        android.app.PictureInPictureParams.Builder b = new android.app.PictureInPictureParams.Builder();
+        android.graphics.RectF bounds = new android.graphics.RectF();
+        panel.screen(bounds);
+        if (!bounds.isEmpty()) {
+            int[] xy = new int[2];
+            // Android 13 QPR1 and later add the window origin. On the first 13 release
+            // Shell may instead fall back to the task bounds for an offset split pane.
+            if (Build.VERSION.SDK_INT >= 33) panel.getLocationInWindow(xy);
+            else panel.getLocationOnScreen(xy);
+            bounds.offset(xy[0], xy[1]);
+            android.graphics.Rect source = new android.graphics.Rect();
+            bounds.round(source);
+            // Stay just inside Android's supported interval of 1:2.39 to 2.39:1.
+            int ratio = Math.round(10000f * bounds.width() / bounds.height());
+            b.setAspectRatio(new android.util.Rational(Math.max(4200, Math.min(23800, ratio)), 10000));
+            if (!source.isEmpty()) b.setSourceRectHint(source);
+        }
+        if (Build.VERSION.SDK_INT >= 31) b.setAutoEnterEnabled(wantsPip());
+        return b.build();
+    }
+
+    private void updatePip() {
+        if (Build.VERSION.SDK_INT < 31 || !resumed || panel == null || watch || !hasPip(this)
+                || isFinishing() || isDestroyed() || isInPictureInPictureMode()) return;
+        try { setPictureInPictureParams(pipParams()); }
+        catch (IllegalStateException | IllegalArgumentException e) { android.util.Log.w("iDroid", "PiP unavailable", e); }
+    }
+
+    @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        if (Build.VERSION.SDK_INT >= 31 || panel == null || watch || isFinishing()
+                || isInPictureInPictureMode() || !hasPip(this) || !wantsPip()) return;
+        try { enterPictureInPictureMode(pipParams()); }
+        catch (IllegalStateException | IllegalArgumentException e) { android.util.Log.w("iDroid", "PiP unavailable", e); }
+    }
+
+    private void openCameraLink() {
+        if (camera == null) startCamera();
+    }
+
+    @Override
+    public void onPictureInPictureModeChanged(boolean small, android.content.res.Configuration config) {
+        super.onPictureInPictureModeChanged(small, config);
+        if (panel == null) return;
+        // The panel and audio stay connected until onStop. Release capture while minimized.
+        if (small) {
+            panel.cancelTouches();
+            if (camera != null) { camera.close(); camera = null; }
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        } else {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            if (resumed) {
+                openCameraLink();
+                applyImmersiveMode();
+                updatePip();
+            }
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        resumed = true;
+        if (panel != null && !isInPictureInPictureMode()) openCameraLink();
+        updatePip();
+        WindowBrightness.apply(this);
+        applyImmersiveMode();
+    }
+
+    @Override
+    protected void onPause() {
+        resumed = false;
+        View decor = getWindow().peekDecorView();
+        if (decor != null) decor.removeCallbacks(reapplyImmersive);
+        super.onPause();
+    }
+
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (!hasFocus) return;
-        clip.focused();  // Android's clipboard is readable again, and may have changed
-        WindowInsetsController c = getWindow().getInsetsController();
-        if (c != null) {
-            c.hide(WindowInsets.Type.statusBars());
-            c.show(WindowInsets.Type.navigationBars());
-            c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+        if (hasFocus) {
+            clip.focused();  // Android's clipboard is readable again, and may have changed
+            WindowBrightness.apply(this);
+            applyImmersiveMode();
+        } else {
+            View decor = getWindow().peekDecorView();
+            if (decor != null) decor.removeCallbacks(reapplyImmersive);
         }
     }
 

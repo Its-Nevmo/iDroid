@@ -9,16 +9,16 @@ plane-texture diagnostic and the runtime's fork changes), on top of it.
 
 Signed-off-by: Its-Nevmo <48303251+Its-Nevmo@users.noreply.github.com>
 ---
- .../src/rt_platform/buffer.rs                 | 44 +++++++++++++++++--
- .../src/rt_platform/render_pipeline.rs        | 12 +++++
+ .../src/rt_platform/buffer.rs                 | 35 +++++++++++++++++++
+ .../src/rt_platform/render_pipeline.rs        | 12 +++++++
  crates/reims-vgpu/src/graphics.rs             |  5 ++-
- 3 files changed, 57 insertions(+), 4 deletions(-)
+ 3 files changed, 51 insertions(+), 1 deletion(-)
 
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
-index 9b2b433e6aac1b53166dab07a20a325020c3df16..3c4ecf918a8205489aa74a6c0a58513bf356a492 100644
+index f3ff2a802a577c06d65f0603dc3fb37972c2c9da..8eedf69b97eebf8e379ed94dff238d32989d3625 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
-@@ -3225,6 +3225,7 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
+@@ -3264,6 +3264,7 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
                          (plane.offset, plane.bytes_per_row),
                          (facts.chroma_offset, facts.chroma_bytes_per_row),
                      ];
@@ -26,7 +26,7 @@ index 9b2b433e6aac1b53166dab07a20a325020c3df16..3c4ecf918a8205489aa74a6c0a58513b
                      return Ok(self.ycbcr_texture(sel, descriptor, planes, conversion));
                  }
              }
-@@ -3235,6 +3236,36 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
+@@ -3274,6 +3275,36 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
      }
  }
  
@@ -61,9 +61,9 @@ index 9b2b433e6aac1b53166dab07a20a325020c3df16..3c4ecf918a8205489aa74a6c0a58513b
 +}
 +
  /// The range and matrix of rt's texture of `pf` over plane 0 of a two-plane surface of `facts`
- /// (rt's `Buffer::new_ycbcr_texture`), for three of the four formats rt holds as their planes
+ /// (rt's `Buffer::new_ycbcr_texture`), for four of the five formats rt holds as their planes
  /// (`metal2vulkan::metal::format::plane_formats`): `RGB8_420_2P` (540) and `RGB8_444_2P` (542),
-@@ -3296,6 +3327,9 @@ fn ycbcr_conversion(
+@@ -3335,6 +3366,9 @@ fn ycbcr_conversion(
          P::RGB84202P => (*b"420v", *b"420f", true, false),
          P::RGB84442P => (*b"444v", *b"444f", true, false),
          P::YCBCR84442P => (*b"444v", *b"444f", false, true),
@@ -73,30 +73,7 @@ index 9b2b433e6aac1b53166dab07a20a325020c3df16..3c4ecf918a8205489aa74a6c0a58513b
          // RGB10A8_2P_XR10: its texture reads neither (the doc above says why).
          P::RGB10A82PXR10 => return Some((rt::YCbCrRange::Video, rt::YCbCrMatrix::Bt601)),
          // YCBCR10_420_2P: unbuilt, its linear samples differing from Metal's beyond rt's
-@@ -4519,8 +4553,9 @@ mod tests {
-         assert!(over(descriptor(20, 8, 4), lone).is_none());
-         assert_eq!(counted(metal), before.0 + 1);
-         assert!(over(descriptor(20, 8, 4), plane(2, 160, Some(facts))).is_none());
--        // YCBCR8_420_2P, YCBCR10_420_2P over plane 1 and over plane 0 of a surface with no matrix.
--        assert!(over(descriptor(500, 8, 4), plane(0, 32, Some(facts))).is_none());
-+        // YCBCR8_420_2P over plane 1 (iDroid: over plane 0 it is rt's texture over both planes),
-+        // YCBCR10_420_2P over plane 1 and over plane 0 of a surface with no matrix.
-+        assert!(over(descriptor(500, 8, 4), plane(1, 160, Some(facts))).is_none());
-         assert!(over(descriptor(505, 4, 2), plane(1, 160, Some(facts))).is_none());
-         assert!(over(descriptor(505, 8, 4), plane(0, 32, Some(facts))).is_none());
-         assert_eq!(
-@@ -4771,7 +4806,9 @@ mod tests {
-             };
-             let (full, weights) = match pf {
-                 540 | 542 => return codes(cr, y, cb),
--                503 => (true, [(-8, 11483), (-2816, -5850), (14518, 8)]),
-+                // iDroid: YCBCR8_420_2P over a full-range '420f' surface with no matrix (BT.601), as
-+                // `YCBCR8_444_2P` over a '444f' one.
-+                500 | 503 => (true, [(-8, 11483), (-2816, -5850), (14518, 8)]),
-                 // YCBCR10_420_2P over a video-range 'x420' surface of BT.2020, which no case makes
-                 // while it stays unbuilt (`ycbcr_conversion`).
-                 _ => (false, [(0, 13806), (-1540, -5349), (17614, -1)]),
-@@ -4812,6 +4849,7 @@ mod tests {
+@@ -4853,6 +4887,7 @@ mod tests {
                  (4, 2),
              ),
              (503, b"444f", None, (full, bt601), 8, (4, 2)),

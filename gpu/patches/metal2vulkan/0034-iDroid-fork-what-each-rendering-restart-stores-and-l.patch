@@ -170,10 +170,10 @@ index 5f8705e7ad59a7916cab72db51996064d84fe00b..aa45b07169d72b182ae21c7c65f103ef
  /// no restart before any split framebuffer-fetch draw, the in-pass barrier alone ordering its
  /// reads after every earlier draw of the rendering. Android only. Read once.
 diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
-index 0aafd357736cd34855eaae638bd9ffc03252315c..1a6b976c4c7af3bb7a0ccc5a328be934352ee01f 100644
+index 4290de54eae6cc3b51e56a0449299e6eaea4f1a3..aec9b9498cf17df287ef9c1cdc33d16d433498ae 100644
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
-@@ -7136,6 +7136,15 @@ pub(crate) trait TextureObject {
+@@ -7151,6 +7151,15 @@ pub(crate) trait TextureObject {
          self.object().unit.map_or(0, |unit| u64::from(unit.bytes))
      }
  

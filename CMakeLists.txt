@@ -25,6 +25,7 @@ add_executable(ikernel
   kernel/entry.S
   kernel/trap.cpp
   kernel/bsd.cpp
+  kernel/bsd_lock.cpp
   kernel/bsd_fd.cpp
   kernel/bsd_io.cpp
   kernel/bsd_sysctl.cpp
@@ -44,6 +45,7 @@ add_executable(ikernel
   kernel/iokit.cpp
   kernel/battery.cpp
   kernel/wifi.cpp
+  kernel/torch.cpp
   kernel/hostlink.cpp
   kernel/threads.cpp
   kernel/kevent.cpp

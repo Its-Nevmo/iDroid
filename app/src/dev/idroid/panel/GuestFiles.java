@@ -253,7 +253,7 @@ final class GuestFiles {
      * tools/fwprep/launchd.go's launchdPruneVersion: a root whose job cache an older fwprep
      * pruned gets this one's daemon lists from `fwprep job`, without a firmware install.
      */
-    private static final String LAUNCHD_PRUNE = "p1-2-v8-f4\n";
+    private static final String LAUNCHD_PRUNE = "p1-2-v10-f1\n";
 
     /**
      * launchd.go's launchdPruneStamp: the version, then "WORD-off" for each daemon of its

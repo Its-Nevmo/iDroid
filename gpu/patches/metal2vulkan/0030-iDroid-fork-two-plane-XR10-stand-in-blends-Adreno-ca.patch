@@ -20,14 +20,12 @@ Signed-off-by: Its-Nevmo <48303251+Its-Nevmo@users.noreply.github.com>
  .../src/render_encoder.rs                     | 42 +++++++----
  .../metal2vulkan/src/lower/fragment/color.rs  |  4 +-
  crates/metal2vulkan/src/lower/fragment/mod.rs | 13 +++-
- .../metal2vulkan/src/metal/format/planes.rs   |  6 +-
- .../metal2vulkan/src/metal/resource_word.rs   |  4 +-
  .../src/pipeline/extended_blend.rs            | 70 ++++++++++++++++++
  .../src/pipeline/extended_blend/tests.rs      | 54 ++++++++++++++
  .../src/pipeline/link/graphics.rs             |  6 +-
  .../metal2vulkan/src/pipeline/lower_inputs.rs | 48 ++++++++++++-
  .../tests/engine_extended_range/targets.rs    | 55 ++++++++++++--
- 12 files changed, 365 insertions(+), 30 deletions(-)
+ 10 files changed, 357 insertions(+), 28 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/command.rs b/crates/metal2vulkan-runtime/src/command.rs
 index 2264105428cc67bdf82334234e35f8d3346d1af3..bf77dc825edb0009e4c3c35015bf887059632dc5 100644
@@ -122,7 +120,7 @@ index 2264105428cc67bdf82334234e35f8d3346d1af3..bf77dc825edb0009e4c3c35015bf8870
      /// later commands is owed, recorded first by the segment's next command, reaching every later
      /// command, or paid by the segment's end barrier where none follows. A command buffer that
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index 960f43237aa562f3be45a6e57be98710b65f6eaf..e670c88f60a0c7c50a839db45caa7600249a8a75 100644
+index dac4e5495acae5c1ab57e408284c4cc4910aef2b..afaee5723986fd3864267431dd49e62a91c19462 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
 @@ -38,7 +38,7 @@ use std::collections::HashMap;
@@ -194,7 +192,7 @@ index 960f43237aa562f3be45a6e57be98710b65f6eaf..e670c88f60a0c7c50a839db45caa7600
      /// What a texture buffer's offset and width take
      /// ([`Device::minimum_texture_buffer_alignment`]).
      pub(crate) texels: crate::texture::TexelLimits,
-@@ -1073,6 +1119,7 @@ impl Device {
+@@ -1087,6 +1133,7 @@ impl Device {
              samplers: Mutex::new(SamplerTable::new(sampler_cap)),
              constexprs: Mutex::new(HashMap::new()),
              linear_alignments: Mutex::new(HashMap::new()),
@@ -202,7 +200,7 @@ index 960f43237aa562f3be45a6e57be98710b65f6eaf..e670c88f60a0c7c50a839db45caa7600
              texels,
              copied_overs: AtomicUsize::new(0),
              limits,
-@@ -2006,15 +2053,33 @@ impl Core {
+@@ -2024,15 +2071,33 @@ impl Core {
          {
              return None;
          }
@@ -328,7 +326,7 @@ index 2a511d25b959775992716d81a05cf04b01f4e478..a2d9eae4dbb73f1588ba189700f5ba1e
      fb: &mut FunctionBuilder<'_>,
      color: u32,
 diff --git a/crates/metal2vulkan/src/lower/fragment/mod.rs b/crates/metal2vulkan/src/lower/fragment/mod.rs
-index ef4c699d4d927c5fd86d7d0c1180601b786ffbc3..b7f2ee31c9fd72040520b8a6381558a8b43e013b 100644
+index 81c1f714fd5dbdeb7a24ea81f0391610b4bc86ac..08df5ab9ad445eb45c6a6b55c07f30aef69a414d 100644
 --- a/crates/metal2vulkan/src/lower/fragment/mod.rs
 +++ b/crates/metal2vulkan/src/lower/fragment/mod.rs
 @@ -40,7 +40,7 @@
@@ -340,7 +338,7 @@ index ef4c699d4d927c5fd86d7d0c1180601b786ffbc3..b7f2ee31c9fd72040520b8a6381558a8
  mod coverage;
  mod discard;
  pub(crate) mod fetch;
-@@ -277,7 +277,16 @@ pub fn finish(cx: &mut SelectCx<'_>, m: &mut Meter) -> Result<(), Error> {
+@@ -276,7 +276,16 @@ pub fn finish(cx: &mut SelectCx<'_>, m: &mut Meter) -> Result<(), Error> {
      }
      coverage::finish(cx)?;
      let interlock = if rog::declared(cx) {
@@ -358,38 +356,6 @@ index ef4c699d4d927c5fd86d7d0c1180601b786ffbc3..b7f2ee31c9fd72040520b8a6381558a8
      } else {
          None
      };
-diff --git a/crates/metal2vulkan/src/metal/format/planes.rs b/crates/metal2vulkan/src/metal/format/planes.rs
-index 6e86cc1bdb9decdf8e32e376a96a841d86825411..43d2c09048bf1ef5fec6d238da88e3a5878dfca3 100644
---- a/crates/metal2vulkan/src/metal/format/planes.rs
-+++ b/crates/metal2vulkan/src/metal/format/planes.rs
-@@ -51,7 +51,11 @@ pub fn plane_formats(pf: PixelFormat) -> Option<[PixelFormat; 2]> {
-         (10, false, ChromaSubsampling::Chroma420, YCbCrReads::Converted) => {
-             Some([PixelFormat::R16Unorm, PixelFormat::RG16Unorm])
-         }
--        (8, false, ChromaSubsampling::Chroma420, YCbCrReads::Codes)
-+        // iDroid: `YCBCR8_420_2P` too (`(8, 420, Converted)`), the format of a `'420v'` or
-+        // `'420f'` surface's texture (Photos' thumbnails and video frames), which was otherwise
-+        // refused over the surface's planes: its reads are Metal's texels, its linear samples
-+        // the device's filter of each plane, converted (`PrecisionNote::PlaneSampleConversion`).
-+        (8, false, ChromaSubsampling::Chroma420, YCbCrReads::Codes | YCbCrReads::Converted)
-         | (8, false, ChromaSubsampling::Chroma444, YCbCrReads::Codes | YCbCrReads::Converted) => {
-             Some([PixelFormat::R8Unorm, PixelFormat::RG8Unorm])
-         }
-diff --git a/crates/metal2vulkan/src/metal/resource_word.rs b/crates/metal2vulkan/src/metal/resource_word.rs
-index 35f0abbc750b1a4f32ac1ec3b254e93e4a1117ad..50b270d259ed073f67245a34baf5cc305432b987 100644
---- a/crates/metal2vulkan/src/metal/resource_word.rs
-+++ b/crates/metal2vulkan/src/metal/resource_word.rs
-@@ -266,7 +266,9 @@ mod tests {
-             TextureWord(full_709).ycbcr_conversion(),
-             Ok(Some((YCbCrRange::Full, YCbCrMatrix::Bt709)))
-         );
--        let eight = PixelFormat::YCBCR84202P;
-+        // iDroid: YCBCR8_420_2P is held as its planes (`metal::format::plane_formats`); the 4:2:2
-+        // format is not.
-+        let eight = PixelFormat::YCBCR84222P;
-         let none = TextureWord::of_ycbcr(eight, d, YCbCrRange::Video, YCbCrMatrix::Bt601);
-         assert_eq!(none, None);
-         assert_eq!(
 diff --git a/crates/metal2vulkan/src/pipeline/extended_blend.rs b/crates/metal2vulkan/src/pipeline/extended_blend.rs
 index 6156f7a6566215f3e5a672882d16860fb9c53dfb..bada81878eaa887ae0020c2900fbcd1291ec33a4 100644
 --- a/crates/metal2vulkan/src/pipeline/extended_blend.rs
@@ -534,10 +500,10 @@ index 564ebcf796019b3cd8fab4e64785077f910ddc50..742199fde29365b740b28670da20fb82
 +    );
 +}
 diff --git a/crates/metal2vulkan/src/pipeline/link/graphics.rs b/crates/metal2vulkan/src/pipeline/link/graphics.rs
-index b6daac0817b8f7f038ec1c9e96cb583d444ddacd..9830da1d5b0c196f8da8f514f5981f669a99c52e 100644
+index 5df1940ceb3acff4770e5b7db92f45591c67d905..f580458a02edf2c38a57f5b24b57c00e315d9884 100644
 --- a/crates/metal2vulkan/src/pipeline/link/graphics.rs
 +++ b/crates/metal2vulkan/src/pipeline/link/graphics.rs
-@@ -1304,7 +1304,11 @@ fn check_outputs(
+@@ -1305,7 +1305,11 @@ fn check_outputs(
      }
      // VUID-RuntimeSpirv-Fragment-06427: with dual-source blending, the attachments written stay
      // within the dual-source limit.

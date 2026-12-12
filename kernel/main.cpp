@@ -17,6 +17,7 @@
 #include "wifi.h"
 #include "gpu.h"
 #include "hostlink.h"
+#include "torch.h"
 #include "commpage.h"
 #include "loader.h"
 #include "log.h"
@@ -45,7 +46,7 @@ void usage() {
           "usage: ikernel --root DIR [--log trap,missing,load,vm,path] [-e KEY=VALUE]... "
           "[--panel-port N] [--panel-socket PATH] [--audio-socket PATH] [--refresh HZ] "
           "[--gpu SOCKET | --gpu-record FILE] [--gpu-not PROGRAM]... "
-          "[--scratch DIR] [--battery-socket PATH] [--wifi-socket PATH] "
+          "[--scratch DIR] [--battery-socket PATH] [--wifi-socket PATH] [--torch-socket PATH] "
           "/guest/program [args...]\n");
   exit(2);
 }
@@ -90,6 +91,7 @@ int main(int argc, char** argv) {
   const char* audio_socket = nullptr;
   const char* battery_socket = nullptr;
   const char* wifi_socket = nullptr;
+  const char* torch_socket = nullptr;
   int first_pid = -1;
   const char* envs[64];
   int nenv = 0;
@@ -126,6 +128,7 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[i], "--audio-socket") && i + 1 < argc) audio_socket = argv[++i];
     else if (!strcmp(argv[i], "--battery-socket") && i + 1 < argc) battery_socket = argv[++i];
     else if (!strcmp(argv[i], "--wifi-socket") && i + 1 < argc) wifi_socket = argv[++i];
+    else if (!strcmp(argv[i], "--torch-socket") && i + 1 < argc) torch_socket = argv[++i];
     else if (!strcmp(argv[i], "--refresh") && i + 1 < argc) {
       // The panel's refresh rate. The framebuffer here reports no timing, so Core Animation
       // takes its display's beat from its default (60 a second) or from this variable of its
@@ -187,6 +190,7 @@ int main(int argc, char** argv) {
     }
   }
   shm::init();
+  iokit::init_panel_power();
   battery::init();  // before the first fork: every guest process reads the same report
   iokit::init();
   if (battery_socket && hostlink::serve_battery(battery_socket) && !battery::wait_for_report())
@@ -194,6 +198,8 @@ int main(int argc, char** argv) {
   wifi::init();
   if (wifi_socket && hostlink::serve_wifi(wifi_socket) && !wifi::wait_for_report())
     logf("ikernel: wifi link: no initial reading");
+  torch::init();  // before the first fork: shared torch state and requests
+  if (torch_socket) hostlink::serve_torch(torch_socket);
   // launchd is pid 1; other first programs (tests) get an ordinary pid, since pid 1
   // makes dyld point stdin/stdout/stderr at /dev/null.
   if (first_pid < 0) first_pid = strcmp(program, "/sbin/launchd") == 0 ? 1 : 100;

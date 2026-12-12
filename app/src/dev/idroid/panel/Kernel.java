@@ -79,6 +79,8 @@ final class Kernel {
         cmd.add(BatteryLink.socketPath(c).getPath());
         cmd.add("--wifi-socket");
         cmd.add(WifiLink.socketPath(c).getPath());
+        cmd.add("--torch-socket");
+        cmd.add(TorchLink.socketPath(c).getPath());
         GuestFiles.install(c, new File(home, "root"));  // the speaker's driver, the app installer, an 8-bit framebuffer
         Locales.apply(c, new File(home, "root"));  // Android's time zone, languages, clock format
         boolean phone = Device.current(c) == Device.PHONE;
@@ -322,6 +324,7 @@ final class Kernel {
 
     /** Powers the phone off: ends every guest process. */
     static synchronized void shutdown() {
+        TorchLink.turnOff();
         killAll();
         process = null;
     }

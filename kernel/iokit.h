@@ -39,5 +39,6 @@ void init();
 void reset_after_fork();
 
 // Allocate the built-in display state once, before the first guest fork.
+void init_panel_power();
 
 }  // namespace idroid::iokit

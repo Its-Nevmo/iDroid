@@ -8,10 +8,10 @@ Subject: [PATCH] iDroid fork: IDROID_NO_YCBCR420 leaves YCBCR8_420_2P unbuilt
  1 file changed, 7 insertions(+)
 
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
-index 3c4ecf918a8205489aa74a6c0a58513bf356a492..2699f2719032c96f22fda5f13653ef150eb384dd 100644
+index 8eedf69b97eebf8e379ed94dff238d32989d3625..e7821d11739dced120609b6be93e64e4d881c79f 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
-@@ -3217,6 +3217,13 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
+@@ -3256,6 +3256,13 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
                  if beside.is_some() && facts.plane_count >= 2 {
                      let conversion = (pf.filter(|_| plane.plane == 0))
                          .and_then(|pf| ycbcr_conversion(pf, &facts));

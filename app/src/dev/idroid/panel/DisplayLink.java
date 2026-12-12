@@ -72,28 +72,7 @@ final class DisplayLink {
         if (view == owner) setFrameRate(hz);
     }
 
-    /**
-     * Whether a frame's release fence is waited for in the app before the host hears of the
-     * release (true: as before; files/guest-off "display-fence"), rather than handed to the
-     * host with it, whose GPU then waits for it and no thread here does.
-     */
-    static void waitRelease(boolean wait) {
-        if (LOADED) setWaitRelease(wait);
-    }
-
     private static native void setSurface(Surface surface);
-
-    private static native void setWaitRelease(boolean wait);
-
-    /**
-     * Whether each frame is placed on a vsync of its own (Android 13's frame timelines; true:
-     * the default), or goes to the screen as it comes (false: files/guest-off "display-pace").
-     */
-    static void pace(boolean on) {
-        if (LOADED) setPace(on);
-    }
-
-    private static native void setPace(boolean on);
 
     private static native void setFrameRate(float hz);
 

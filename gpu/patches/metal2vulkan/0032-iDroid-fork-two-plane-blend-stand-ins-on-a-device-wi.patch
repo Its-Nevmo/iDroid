@@ -26,7 +26,7 @@ Signed-off-by: Claude <noreply@anthropic.com>
  3 files changed, 29 insertions(+), 2 deletions(-)
 
 diff --git a/crates/metal2vulkan/src/device/profile.rs b/crates/metal2vulkan/src/device/profile.rs
-index 838a8c8dd1ad77731a35b5854613656691745334..59d013bcef34ce683203378c1b84e5e7bb63a284 100644
+index 64a282deb56793be91808d778d2d19b3f6caa952..db77aeb79896025e2af7fa0a3dee607f8182aba0 100644
 --- a/crates/metal2vulkan/src/device/profile.rs
 +++ b/crates/metal2vulkan/src/device/profile.rs
 @@ -72,6 +72,10 @@ impl DeviceProfile {
