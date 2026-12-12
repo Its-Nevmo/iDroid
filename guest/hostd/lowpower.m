@@ -87,7 +87,13 @@ static void start(dispatch_queue_t queue) {
     char word[8];
     if (sscanf(text, "%d %7s", &version, word) != 2 || version != 1) return;
     int want = !strcmp(word, "on") ? 1 : !strcmp(word, "off") ? 0 : -1;
-    if (want < 0 || !idhost_is_new(kFile, text)) return;
+    if (want < 0) return;
+    if (!idhost_is_new(kFile, text)) {
+      // Back to the value applied last: a retry still pending for another one is dropped.
+      g_want = -1;
+      g_left = 0;
+      return;
+    }
     snprintf(g_text, sizeof g_text, "%s", text);
     g_want = want;
     g_left = kTries;

@@ -81,14 +81,19 @@ static NSString* active_mode(NSObject* s, bool* failed) {
   return [mode isKindOfClass:[NSString class]] ? mode : @"";  // "": a Focus whose mode is not known
 }
 
-// 1: Do Not Disturb is the active Focus; 0: it is not (none, or another Focus such as Work);
-// -1: not known (the query failed).
-static int active(NSObject* s) {
+// What is on, read once: kUnknown when the query failed.
+enum { kUnknown = -1, kNone = 0, kDND = 1, kOther = 2 };
+static int state(NSObject* s) {
   bool failed;
   NSString* mode = active_mode(s, &failed);
-  if (failed) return -1;
-  return [mode isEqualToString:kDefaultMode];
+  if (failed) return kUnknown;
+  if (!mode) return kNone;
+  return [mode isEqualToString:kDefaultMode] ? kDND : kOther;
 }
+
+// Whether `st` is what Android asks: on is Do Not Disturb, or another Focus the user chose
+// (Work, Sleep: theirs, not replaced); off is anything but Do Not Disturb.
+static bool settled(int st) { return g_want ? st != kNone : st != kDND; }
 
 static void settle(void) {
   if (g_want < 0 || g_left <= 0) return;
@@ -97,45 +102,36 @@ static void settle(void) {
     g_left = 0;
     return;
   }
-  int now = active(s);
-  if (now < 0) {  // not known: try again later, a try less
+  int now = state(s);
+  if (now == kUnknown) {  // not known: neither taken nor invalidated; again later, a try less
     if (--g_left == 0) idhost_log(kName, "Focus state cannot be read; giving up until Android changes");
     return;
   }
-  if (now == g_want) {
+  if (settled(now)) {
+    if (g_want && now == kOther) idhost_log(kName, "another Focus is on; left as it is");
     g_left = 0;
     idhost_applied(kFile, g_text);
     return;
   }
   id error = nil;
   if (g_want) {
-    // Another Focus (Work, Sleep) the user chose stays theirs: Android's Do Not Disturb
-    // does not replace it.
-    bool failed;
-    NSString* mode = active_mode(s, &failed);
-    if (mode && ![mode isEqualToString:kDefaultMode]) {
-      idhost_log(kName, "another Focus (%s) is on; left as it is", mode.UTF8String);
-      g_left = 0;
-      idhost_applied(kFile, g_text);
-      return;
-    }
     id details = [g_details userRequestedAssertionDetailsWithIdentifier:@"com.apple.control-center.manual-toggle"
                                                          modeIdentifier:kDefaultMode
                                                                lifetime:nil];
     [s takeModeAssertionWithDetails:details error:&error];
   } else {
-    // Only Do Not Disturb is turned off (active() said it is the one on): another Focus
-    // the user chose is left alone.
+    // Do Not Disturb is the one on (state said so): another Focus is never invalidated here.
     [s invalidateAllActiveModeAssertionsWithError:&error];
   }
-  int after = active(s);
-  idhost_log(kName, "%d -> %d: now %d%s%s", now, g_want, after, error ? ": " : "",
+  int after = state(s);
+  idhost_log(kName, "%d -> %s: now %d%s%s", now, g_want ? "on" : "off", after, error ? ": " : "",
              error ? [[error description] UTF8String] : "");
-  if (after == g_want) {
+  if (after != kUnknown && settled(after)) {
     g_left = 0;
     idhost_applied(kFile, g_text);
+  } else if (--g_left == 0) {
+    idhost_log(kName, "iOS keeps %d; giving up until Android changes", after);
   }
-  else if (--g_left == 0) idhost_log(kName, "iOS keeps %d; giving up until Android changes", after);
 }
 
 static void start(dispatch_queue_t queue) {
@@ -144,7 +140,13 @@ static void start(dispatch_queue_t queue) {
     char word[8];
     if (sscanf(text, "%d %7s", &version, word) != 2 || version != 1) return;
     int want = !strcmp(word, "on") ? 1 : !strcmp(word, "off") ? 0 : -1;
-    if (want < 0 || !idhost_is_new(kFile, text)) return;
+    if (want < 0) return;
+    if (!idhost_is_new(kFile, text)) {
+      // Back to the value applied last: a retry still pending for another one is dropped.
+      g_want = -1;
+      g_left = 0;
+      return;
+    }
     snprintf(g_text, sizeof g_text, "%s", text);
     g_want = want;
     g_left = kTries;

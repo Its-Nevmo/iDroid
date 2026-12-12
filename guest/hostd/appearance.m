@@ -89,7 +89,12 @@ static void start(dispatch_queue_t queue) {
       return;
     }
     long long want = !strcmp(style, "dark") ? kModeDark : !strcmp(style, "light") ? kModeLight : 0;
-    if (!want || !idhost_is_new(kFile, text)) return;
+    if (!want) return;
+    if (!idhost_is_new(kFile, text)) {
+      // Back to the value applied last: a retry still pending for another one is dropped.
+      g_left = 0;
+      return;
+    }
     snprintf(g_text, sizeof g_text, "%s", text);
     g_want = want;
     g_left = kTries;
