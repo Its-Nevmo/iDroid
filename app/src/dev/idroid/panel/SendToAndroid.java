@@ -11,6 +11,7 @@ import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.FileObserver;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.provider.MediaStore;
@@ -33,8 +34,8 @@ import java.util.Set;
  * (made here once iOS has made On My iPhone); what is saved or moved there (Share > Save to
  * Files, from any app) goes to Android's Download/iOS folder, is taken out of the folder, and is
  * announced with a notification that opens it. A look every few seconds, for the life of the
- * app's process; a file is taken once its size and time have held for one look and no process
- * has it open (closed). It is removed only if it did not change while it was copied. Safari's
+ * app's process; a file is taken once its writer has closed it (sendFolder) and it has held
+ * for one look. It is removed only if it did not change while it was copied. Safari's
  * downloads are copied there as well (copyDownloads). Each look also tells Android when the
  * Files roots change (IosFiles.rootsChanged).
  */
@@ -55,7 +56,7 @@ final class SendToAndroid {
     }
 
     static synchronized void start(Context c) {
-        if (instance != null || android.os.Build.VERSION.SDK_INT < 29) return;
+        if (instance != null) return;
         instance = new SendToAndroid(c);
         HandlerThread t = new HandlerThread("send-to-android");
         t.start();
@@ -75,32 +76,40 @@ final class SendToAndroid {
     }
 
     /**
-     * Whether a process has f open: iOS's processes are this app's uid, so their descriptors
-     * are readable in /proc. False where /proc cannot be read (then settled() alone decides).
+     * A file in Send to Android is taken only on a positive sign that its writer is done: a
+     * close after writing or a move into the folder (inotify, which sees every writer: iOS's
+     * processes and Android apps writing through IosFiles alike), with no write since. A file
+     * that was there before the watch began has had no such sign; it is taken only once it has
+     * not changed for QUIET_MS.
      */
-    private static boolean open(File f) {
-        String path;
-        try {
-            path = f.getCanonicalPath();
-        } catch (IOException e) {
-            return true;
-        }
-        File[] procs = new File("/proc").listFiles();
-        if (procs == null) return false;
-        for (File p : procs) {
-            String name = p.getName();
-            if (name.isEmpty() || !Character.isDigit(name.charAt(0))) continue;
-            File[] fds = new File(p, "fd").listFiles();
-            if (fds == null) continue;
-            for (File fd : fds) {
-                try {
-                    if (path.equals(java.nio.file.Files.readSymbolicLink(fd.toPath()).toString())) return true;
-                } catch (IOException | RuntimeException e) {
-                    // gone meanwhile, or not ours
-                }
+    private static final long QUIET_MS = 5 * 60_000L;
+    private final Set<String> closed = java.util.Collections.synchronizedSet(new HashSet<>());
+    private FileObserver watch;
+    private String watched;  // the folder watch looks at
+    private long watchedSince;
+
+    @SuppressWarnings("deprecation")  // FileObserver(String): FileObserver(File) is Android 10's
+    private void watch(File dir) {
+        if (dir.getPath().equals(watched)) return;
+        if (watch != null) watch.stopWatching();
+        closed.clear();
+        watched = dir.getPath();
+        watchedSince = System.currentTimeMillis();
+        watch = new FileObserver(watched, FileObserver.CLOSE_WRITE | FileObserver.MOVED_TO | FileObserver.MODIFY
+                | FileObserver.CREATE | FileObserver.MOVED_FROM | FileObserver.DELETE) {
+            @Override
+            public void onEvent(int event, String name) {
+                if (name == null) return;
+                if ((event & (FileObserver.CLOSE_WRITE | FileObserver.MOVED_TO)) != 0) closed.add(name);
+                else closed.remove(name);  // written to, made, moved away or deleted: not done
             }
-        }
-        return false;
+        };
+        watch.startWatching();
+    }
+
+    private boolean done(File f) {
+        if (closed.contains(f.getName())) return true;
+        return f.lastModified() < watchedSince && System.currentTimeMillis() - f.lastModified() >= QUIET_MS;
     }
 
     private void look() {
@@ -110,51 +119,59 @@ final class SendToAndroid {
                 roots = state;
                 IosFiles.rootsChanged(context);
             }
-            File storage = IosFiles.localStorage(context);
-            if (storage != null) {
-                File dir = new File(storage, FOLDER);
-                if (!dir.isDirectory() && dir.mkdirs()) {
-                    dir.setReadable(true, false);
-                    dir.setWritable(true, false);
-                    dir.setExecutable(true, false);
-                }
-                File[] files = dir.listFiles(File::isFile);
-                if (files != null) {
-                    for (File f : files) {
-                        if (f.getName().startsWith(".")) continue;
-                        if (!settled(f) || open(f)) continue;  // still being written
-                        String v = version(f);
-                        Uri u = export(f);
-                        if (u == null) continue;  // tried again next look
-                        if (!v.equals(version(f)) || open(f)) {
-                            // Written to while it was copied: the copy is not the file.
-                            context.getContentResolver().delete(u, null, null);
-                            continue;
-                        }
-                        sizes.remove(f.getPath());
-                        if (!f.delete()) Log.w(TAG, "send to Android: cannot remove " + f);
-                        announce(f.getName(), u);
-                    }
-                }
+            // The transfers need MediaStore's Download collection (Android 10); the roots' refresh does not.
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                Device device = Device.current(context);  // one device for the whole look
+                File storage = IosFiles.localStorage(context, device);
+                if (storage != null) sendFolder(new File(storage, FOLDER));
+                copyDownloads(device, storage != null ? new File(storage, "Downloads") : null);
             }
-            copyDownloads(storage != null ? new File(storage, "Downloads") : null);
         } catch (RuntimeException e) {
             Log.w(TAG, "send to Android: look failed", e);
         }
         handler.postDelayed(this::look, PERIOD_MS);
     }
 
+    private void sendFolder(File dir) {
+        if (!dir.isDirectory() && dir.mkdirs()) {
+            dir.setReadable(true, false);
+            dir.setWritable(true, false);
+            dir.setExecutable(true, false);
+        }
+        if (!dir.isDirectory()) return;
+        watch(dir);
+        File[] files = dir.listFiles(File::isFile);
+        if (files == null) return;
+        for (File f : files) {
+            if (f.getName().startsWith(".")) continue;
+            if (!settled(f) || !done(f)) continue;  // still being written, or not known to be done
+            String v = version(f);
+            Uri u = export(f);
+            if (u == null) continue;  // tried again next look
+            if (!v.equals(version(f)) || !done(f)) {
+                // Written to while it was copied: the copy is not the file.
+                context.getContentResolver().delete(u, null, null);
+                continue;
+            }
+            sizes.remove(f.getPath());
+            closed.remove(f.getName());
+            if (!f.delete()) Log.w(TAG, "send to Android: cannot remove " + f);
+            announce(f.getName(), u);
+        }
+    }
+
     /**
      * Safari's downloads (On My iPhone/Downloads), copied to Download/iOS as they finish: files
-     * there modified after the mark, once their size and time have held for one look and no
-     * process has them open. They stay in iOS. The mark starts at the first look of a device
+     * there modified after the mark, once their size and time have held for one look (Safari
+     * moves a download in when it is whole). They stay in iOS, so nothing is lost if one was
+     * not; a later version is copied again. The mark starts at the first look of a device
      * (whether or not Downloads exists yet) and moves only past files copied: one still being
      * written, or whose copy failed, keeps it behind, and the copies made past it are kept in
      * "done" so that they are not made again.
      */
-    private void copyDownloads(File dir) {
+    private void copyDownloads(Device d, File dir) {
         android.content.SharedPreferences prefs = context.getSharedPreferences("send-to-android", Context.MODE_PRIVATE);
-        String device = Device.current(context).name();
+        String device = d.name();
         String sinceKey = "downloads-since:" + device, doneKey = "downloads-done:" + device;
         long since = prefs.getLong(sinceKey, 0);
         if (since == 0) {
@@ -173,7 +190,7 @@ final class SendToAndroid {
                 newest = Math.max(newest, m);
                 continue;
             }
-            if (f.length() == 0 || !settled(f) || open(f)) {
+            if (f.length() == 0 || !settled(f)) {
                 waiting = Math.min(waiting, m);
                 continue;
             }
