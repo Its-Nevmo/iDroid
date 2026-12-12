@@ -860,11 +860,12 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
     known = false;
   }
   if (!known) {
-    // Unknown here: a set is taken as advisory (logged), a get is refused.
-    ILOG(kMissing, "%ssockopt fd %d level %#x option %#x: %s", get ? "get" : "set", fd, darwin_level,
-         darwin_opt, get ? "refused" : "ignored");
-    if (get) return Sys::fail(d::ENOPROTOOPT_);
-    return Sys::ok();
+    // Unknown here: refused (logged), so the caller sees it is not supported and can take
+    // another path. An option that only tunes the connection is listed above as advisory;
+    // one whose effect a caller relies on (a multicast membership) needs a real mapping.
+    ILOG(kMissing, "%ssockopt fd %d level %#x option %#x: refused", get ? "get" : "set", fd, darwin_level,
+         darwin_opt);
+    return Sys::fail(d::ENOPROTOOPT_);
   }
   if (advisory) {
     if (get) {
