@@ -25,7 +25,9 @@ import android.util.Log;
  * Android's start (RECEIVE_BOOT_COMPLETED). It is the app process's (Notifications' bridge),
  * not the activity's, so a change iOS writes after the app leaves the screen still counts.
  * Without the exact alarm permission (Android 12+, SCHEDULE_EXACT_ALARM not granted) the
- * alarm is inexact and can come late; one more than LATE late is not rung.
+ * alarm is inexact and can come late; one more than LATE late is not rung, but a later one
+ * still within LATE is (an inexact delivery can cover several). Each device keeps its own
+ * list, and a device switch sets the Android alarm from the new device's (Kernel.switchTo).
  */
 final class Alarms implements HostBridge.Handler {
     static final String FILE = "alarms";
@@ -36,15 +38,22 @@ final class Alarms implements HostBridge.Handler {
     private static final String TIMER = "\u0000timer";  // a timer with no title of its own
 
     private final Context context;
+    private final String key;  // the device whose bridge this is: its list
 
     Alarms(Context c) {
         context = c.getApplicationContext();
+        key = key(context);
     }
 
     @Override
     public void onText(String text) {
-        prefs(context).edit().putString("list", text).apply();
+        prefs(context).edit().putString(key, text).apply();
         schedule(context);
+    }
+
+    /** The current device's list's key. */
+    private static String key(Context c) {
+        return "list:" + Device.current(c).name();
     }
 
     private static SharedPreferences prefs(Context c) {
@@ -53,9 +62,14 @@ final class Alarms implements HostBridge.Handler {
 
     /** The earliest alarm after `after`: {time, title}, or null. */
     private static String[] next(Context c, long after) {
-        String list = prefs(c).getString("list", "");
+        return pick(c, after, Long.MAX_VALUE, true);
+    }
+
+    /** The earliest (or latest) alarm in (after, until]: {time, title}, or null. */
+    private static String[] pick(Context c, long after, long until, boolean earliest) {
+        String list = prefs(c).getString(key(c), "");
         String[] best = null;
-        long bestAt = Long.MAX_VALUE;
+        long bestAt = earliest ? Long.MAX_VALUE : Long.MIN_VALUE;
         for (String line : list.split("\n")) {
             String[] f = line.split("\t", -1);
             if (f.length < 4 || !(f[0].equals("1") || f[0].equals("T"))) continue;  // T: a running timer
@@ -65,7 +79,7 @@ final class Alarms implements HostBridge.Handler {
             } catch (NumberFormatException e) {
                 continue;
             }
-            if (at > after && at < bestAt) {
+            if (at > after && at <= until && (earliest ? at < bestAt : at > bestAt)) {
                 bestAt = at;
                 best = new String[] {f[2], f[3].isEmpty() && f[0].equals("T") ? TIMER : f[3]};
             }
@@ -113,13 +127,17 @@ final class Alarms implements HostBridge.Handler {
             PendingResult result = goAsync();  // Kernel.running asks the panel's port: not on the main thread
             new Thread(() -> {
                 try {
-                    long at = intent.getLongExtra("at", 0);
-                    // An inexact alarm (no exact alarm permission) can come late: one more
-                    // than LATE after its time is not rung. The next is set either way.
-                    boolean due = at > 0 && System.currentTimeMillis() - at <= LATE;
-                    if (ACTION.equals(intent.getAction()) && due && !Kernel.running(c)) {
-                        String title = intent.getStringExtra("title");
-                        notifyAlarm(c, title == null ? "" : title);
+                    if (ACTION.equals(intent.getAction())) {
+                        // An inexact alarm (no exact alarm permission) can come late, and only
+                        // the earliest was set: of the alarms due since the last delivery, the
+                        // latest within LATE rings (one more than LATE late does not). The
+                        // next is set either way.
+                        long now = System.currentTimeMillis();
+                        SharedPreferences p = prefs(c);
+                        long handled = p.getLong("handled:" + Device.current(c).name(), 0);
+                        String[] due = pick(c, Math.max(handled, now - LATE), now, false);
+                        p.edit().putLong("handled:" + Device.current(c).name(), now).apply();
+                        if (due != null && !Kernel.running(c)) notifyAlarm(c, due[1]);
                     }
                     schedule(c);
                 } finally {
