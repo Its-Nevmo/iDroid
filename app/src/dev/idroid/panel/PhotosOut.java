@@ -5,7 +5,6 @@ package dev.idroid.panel;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
-import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -26,7 +25,9 @@ import java.util.Map;
  * screenshots make in /private/var/mobile/Media/DCIM (100APPLE and on), a directory of the app
  * here; a look every few seconds, for the life of the app's process, copies what is new there
  * into Android's Pictures/iOS and Movies/iOS (MediaStore, Android 10 and later). A file is taken
- * once its size has held for one look. What was there when this first ran stays in iOS.
+ * once its size has held for one look. What was there when this first ran for a device stays
+ * in iOS. It follows the device the app is: a switch stops it, and the next start is the new
+ * device's.
  */
 final class PhotosOut {
     private static final String TAG = "iDroid";
@@ -34,42 +35,67 @@ final class PhotosOut {
     private static PhotosOut instance;
 
     private final Context context;
-    private final File dcim;
-    private final SharedPreferences prefs;
-    private final Map<String, Long> sizes = new HashMap<>();  // last look's size of each newer file
+    private final File home, dcim;
+    private final SyncState state;  // "since" (the mark) and "done:PATH" = "SIZE TIME" past it
+    private final Map<String, Long> sizes = new HashMap<>();  // last look's size of each newer file not yet copied
     /**
      * Each folder's modification time at its last listing: a folder no file was added to,
      * removed from or renamed into since, with no file of it still settling, is not listed
      * again (a library of thousands of photos was every file's stat each five seconds).
      */
     private final Map<String, Long> listed = new HashMap<>();
+    private HandlerThread thread;
     private Handler handler;
     private long since;  // files modified after this (ms) are new
 
-    private PhotosOut(Context c) {
+    private PhotosOut(Context c, File home) {
         context = c.getApplicationContext();
-        dcim = new File(Kernel.home(context), "root/private/var/mobile/Media/DCIM");
-        prefs = context.getSharedPreferences("photos", Context.MODE_PRIVATE);
-        since = prefs.getLong("since", 0);
+        this.home = home;
+        dcim = new File(home, "root/private/var/mobile/Media/DCIM");
+        // Kept in the device's root: another device, or firmware installed again, starts afresh.
+        state = new SyncState(home, "photos-out");
+        since = Long.parseLong(state.values.getProperty("since", "0"));
         if (since == 0) {  // the first run: what is there now is not new
             since = System.currentTimeMillis();
-            prefs.edit().putLong("since", since).apply();
+            state.values.setProperty("since", Long.toString(since));
+            state.save();
         }
     }
 
+    /** Copies the current device's new photos; a device switch since the last start moves it. */
     static synchronized void start(Context c) {
-        if (instance != null || android.os.Build.VERSION.SDK_INT < 29) return;
-        instance = new PhotosOut(c);
-        HandlerThread t = new HandlerThread("photos-out");
-        t.start();
-        instance.handler = new Handler(t.getLooper());
-        instance.handler.postDelayed(instance::look, PERIOD_MS);
+        if (android.os.Build.VERSION.SDK_INT < 29) return;
+        File home = Kernel.home(c);
+        if (instance != null && instance.home.equals(home)) return;
+        stop();
+        PhotosOut p = new PhotosOut(c, home);
+        p.thread = new HandlerThread("photos-out");
+        p.thread.start();
+        p.handler = new Handler(p.thread.getLooper());
+        p.handler.postDelayed(p::look, PERIOD_MS);
+        instance = p;
+    }
+
+    /** Stops copying (a device switch: Kernel.switchTo; start begins again for the new one). */
+    static synchronized void stop() {
+        if (instance == null) return;
+        instance.handler.removeCallbacksAndMessages(null);
+        instance.thread.quitSafely();
+        instance = null;
+    }
+
+    private static String version(File f) {
+        return f.length() + " " + f.lastModified();
     }
 
     private void look() {
         try {
             File[] dirs = dcim.listFiles(File::isDirectory);
-            long newest = since;
+            // The mark moves to the newest file copied, but never past one still being written
+            // or whose copy failed: those are looked at again. What is copied past the mark is
+            // kept as done, so that it is not copied twice.
+            long newest = since, waiting = Long.MAX_VALUE;
+            boolean changed = false;
             if (dirs != null) {
                 for (File d : dirs) {
                     long dirTime = d.lastModified();
@@ -81,20 +107,35 @@ final class PhotosOut {
                     for (File f : files) {
                         long m = f.lastModified();
                         if (m <= since || kind(f.getName()) == null) continue;
-                        Long before = sizes.put(f.getPath(), f.length());
-                        if (before == null || before != f.length() || f.length() == 0) {
-                            newest = -1;  // not settled: keep the mark where it is
+                        String doneKey = "done:" + f.getPath();
+                        if (version(f).equals(state.values.getProperty(doneKey))) {
+                            newest = Math.max(newest, m);
                             continue;
                         }
-                        if (export(f)) sizes.remove(f.getPath());
-                        if (newest >= 0) newest = Math.max(newest, m);
+                        Long before = sizes.put(f.getPath(), f.length());
+                        if (before == null || before != f.length() || f.length() == 0 || !export(f)) {
+                            waiting = Math.min(waiting, m);
+                            continue;
+                        }
+                        sizes.remove(f.getPath());
+                        state.values.setProperty(doneKey, version(f));
+                        changed = true;
+                        newest = Math.max(newest, m);
                     }
                 }
             }
-            if (newest > since && sizes.isEmpty()) {
-                since = newest;
-                prefs.edit().putLong("since", since).apply();
+            long mark = waiting == Long.MAX_VALUE ? newest : Math.max(since, Math.min(newest, waiting - 1));
+            if (mark > since) {
+                since = mark;
+                state.values.setProperty("since", Long.toString(since));
+                for (String k : state.values.stringPropertyNames()) {
+                    if (!k.startsWith("done:")) continue;
+                    String[] v = state.values.getProperty(k).split(" ");
+                    if (v.length != 2 || Long.parseLong(v[1]) <= since) state.values.remove(k);
+                }
+                changed = true;
             }
+            if (changed) state.save();
         } catch (RuntimeException e) {
             Log.w(TAG, "photos: look failed", e);
         }
@@ -121,10 +162,7 @@ final class PhotosOut {
         return null;
     }
 
-    private final java.util.Set<String> done = new java.util.HashSet<>();
-
     private boolean export(File f) {
-        if (!done.add(f.getPath())) return true;
         String mime = kind(f.getName());
         boolean video = mime.startsWith("video/");
         ContentResolver cr = context.getContentResolver();
@@ -153,7 +191,6 @@ final class PhotosOut {
         } catch (IOException | RuntimeException e) {
             Log.w(TAG, "photos: cannot copy " + f, e);
             if (item != null) cr.delete(item, null, null);
-            done.remove(f.getPath());
             return false;
         }
     }

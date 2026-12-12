@@ -54,6 +54,7 @@ public final class OpenInIosActivity extends Activity {
         String s = parsed.getScheme().toLowerCase(java.util.Locale.ROOT);
         if (!s.equals("http") && !s.equals("https")) return null;
         String out = parsed.toString().replace(" ", "%20").replace("\t", "%09").replace("\n", "").replace("\r", "");
-        return out.length() > 2000 ? null : out;
+        // The whole line ("1 SEQ URL\n") must fit the guest's limit, or the link is not offered.
+        return out.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > HostBridge.RECORD_MAX - 64 ? null : out;
     }
 }

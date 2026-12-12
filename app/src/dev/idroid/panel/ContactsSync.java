@@ -5,7 +5,6 @@ package dev.idroid.panel;
 import android.Manifest;
 import android.content.ContentResolver;
 import android.content.Context;
-import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.net.Uri;
@@ -41,9 +40,10 @@ final class ContactsSync {
         if (running || !permitted(context)) return;
         running = true;
         Context c = context.getApplicationContext();
+        File home = Kernel.home(c);  // the device now: a switch meanwhile does not move the sync
         new Thread(() -> {
             try {
-                sync(c);
+                sync(c, home);
             } catch (RuntimeException e) {
                 Log.w(TAG, "contacts: sync failed", e);
             } finally {
@@ -54,10 +54,11 @@ final class ContactsSync {
         }, "contacts").start();
     }
 
-    private static void sync(Context c) {
-        SharedPreferences prefs = c.getSharedPreferences("contacts", Context.MODE_PRIVATE);
-        long since = prefs.getLong("since", 0), newest = since;
-        File dir = new File(Kernel.home(c), "root/private/var/idroid/contacts-in");
+    private static void sync(Context c, File home) {
+        SyncState state = new SyncState(home, "contacts");
+        long since = Long.parseLong(state.values.getProperty("since", "0")), newest = since;
+        long failedAt = Long.MAX_VALUE;  // the oldest change not sent: the mark stays before it
+        File dir = new File(home, "root/private/var/idroid/contacts-in");
         ContentResolver cr = c.getContentResolver();
         int sent = 0;
         try (Cursor q = cr.query(ContactsContract.Contacts.CONTENT_URI,
@@ -69,11 +70,21 @@ final class ContactsSync {
                 String key = q.getString(0);
                 long updated = q.getLong(1);
                 if (key == null) continue;
-                if (vcard(cr, key, dir)) sent++;
-                newest = Math.max(newest, updated);
+                if (vcard(cr, key, dir)) {
+                    sent++;
+                    newest = Math.max(newest, updated);
+                } else {
+                    failedAt = Math.min(failedAt, updated);
+                }
             }
         }
-        if (newest != since) prefs.edit().putLong("since", newest).apply();
+        // A failed export is tried again next time: the mark stops short of it (what was sent
+        // after it is sent again then, replacing itself on iOS).
+        long mark = failedAt == Long.MAX_VALUE ? newest : Math.min(newest, failedAt - 1);
+        if (mark > since) {
+            state.values.setProperty("since", Long.toString(mark));
+            state.save();
+        }
         if (sent > 0) Log.i(TAG, "contacts: " + sent + " to iOS");
     }
 

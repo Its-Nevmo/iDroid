@@ -4,9 +4,10 @@
 // event that is new or changed as JSON to kDir/ID.json (written as .part, renamed when whole),
 // and {"deleted":true} for one deleted on Android. This module looks there every kPeriod seconds
 // and saves each to a calendar named "Android" in the local source (EventKit: EKEventStore,
-// EKEvent, EKRecurrenceRule), or to the default calendar if that cannot be made. kMap remembers
-// which iOS event each ID became, so a changed one replaces the one it made before and a deleted
-// one removes it. Only events this module made are ever removed.
+// EKEvent, EKRecurrenceRule); never to the user's own calendars: until the Android calendar can
+// be made, the files wait. kMap remembers which iOS event each ID became, so a changed one
+// replaces the one it made before (the new one saved first, then the old one removed) and a
+// deleted one removes it. Only events this module made are ever removed.
 #include "hostd.h"
 
 #include <string.h>
@@ -29,7 +30,6 @@ static const double kPeriod = 5;
                     daysOfTheYear:(NSArray*)yearDays setPositions:(NSArray*)positions end:(id)end;
 - (id)eventWithIdentifier:(NSString*)identifier;
 - (id)calendarWithIdentifier:(NSString*)identifier;
-- (id)defaultCalendarForNewEvents;
 - (NSArray*)sources;
 - (NSInteger)sourceType;
 - (BOOL)saveCalendar:(id)calendar commit:(BOOL)commit error:(id*)error;
@@ -91,6 +91,7 @@ static NSObject* target(void) {
       break;
     }
   }
+  static bool said;
   if (source) {
     NSObject* cal = [g_calendar calendarForEntityType:kEntityEvent eventStore:g_store];
     [cal setValue:@"Android" forKey:@"title"];
@@ -103,12 +104,12 @@ static NSObject* target(void) {
       idhost_log(kName, "made the Android calendar");
       return g_target;
     }
-    idhost_log(kName, "cannot make the Android calendar: %s", error ? [[error description] UTF8String] : "no reason");
-  } else {
+    if (!said) idhost_log(kName, "cannot make the Android calendar: %s", error ? [[error description] UTF8String] : "no reason");
+  } else if (!said) {
     idhost_log(kName, "no local calendar source");
   }
-  g_target = [g_store defaultCalendarForNewEvents];
-  return g_target;
+  said = true;
+  return nil;  // tried again at the next look
 }
 
 static NSDate* day(NSString* ymd) {
@@ -145,15 +146,21 @@ static id rule(NSDictionary* r) {
   return [[g_rule alloc] initRecurrenceWithFrequency:freq interval:interval end:end];
 }
 
-static bool remove_made(NSString* key) {
-  NSString* before = g_map[key];
-  if (!before) return true;
+// Removes the iOS event `before` (one this module made, for `key`).
+static bool remove_event(NSString* key, NSString* before) {
   NSObject* old = [g_store eventWithIdentifier:before];
   id error = nil;
   if (old && ![g_store removeEvent:old span:kSpanFuture commit:YES error:&error]) {
     idhost_log(kName, "cannot remove %s: %s", key.UTF8String, error ? [[error description] UTF8String] : "no reason");
     return false;
   }
+  return true;
+}
+
+static bool remove_made(NSString* key) {
+  NSString* before = g_map[key];
+  if (!before) return true;
+  if (!remove_event(key, before)) return false;
   [g_map removeObjectForKey:key];
   return true;
 }
@@ -177,8 +184,7 @@ static void import(NSString* name) {
   }
   NSObject* cal = target();
   if (!cal) {
-    idhost_log(kName, "no calendar to save to");
-    return;
+    return;  // the Android calendar cannot be made yet: the file waits
   }
   bool allDay = [e[@"allDay"] boolValue];
   NSDate* start = allDay ? day(e[@"startDay"]) : ms(e[@"start"]);
@@ -203,20 +209,22 @@ static void import(NSString* name) {
   if ([e[@"notes"] isKindOfClass:[NSString class]]) [ev setNotes:e[@"notes"]];
   id r = rule(e[@"repeat"]);
   if (r) [ev addRecurrenceRule:r];
-  bool replacing = g_map[key] != nil;
-  if (!remove_made(key)) return;
+  NSString* before = g_map[key];
   id error = nil;
   if (![g_store saveEvent:ev span:kSpanFuture commit:YES error:&error]) {
-    // Leave the file: the next look tries again (calaccessd may not be up yet).
-    save_map();
+    // Leave the file and the event made before: the next look tries again (calaccessd may not
+    // be up yet).
     idhost_log(kName, "cannot save %s: %s", name.UTF8String, error ? [[error description] UTF8String] : "no reason");
     return;
   }
   NSString* made = [ev eventIdentifier];
   if (made) g_map[key] = made;
+  else [g_map removeObjectForKey:key];
   save_map();
+  // The new one is saved: the one it replaces goes (left, and said, if EventKit refuses).
+  if (before && ![before isEqualToString:made]) remove_event(key, before);
   [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
-  idhost_log(kName, "%s %s", replacing ? "replaced" : "added", name.UTF8String);
+  idhost_log(kName, "%s %s", before ? "replaced" : "added", name.UTF8String);
 }
 
 static void look(void) {

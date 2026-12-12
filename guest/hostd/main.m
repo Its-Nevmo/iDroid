@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 enum { kMaxModules = 16 };
@@ -95,8 +96,68 @@ void idhost_watch(dispatch_queue_t queue, const char* name, double interval, voi
       return;
     seen = st.st_mtimespec;
     seen_size = st.st_size;
-    char text[1024];
+    if (st.st_size >= IDHOST_RECORD_MAX) {
+      fprintf(stderr, "idroid-hostd: %s is %lld bytes, over %d: refused\n", file, (long long)st.st_size,
+              IDHOST_RECORD_MAX);
+      return;
+    }
+    char text[IDHOST_RECORD_MAX];
     if (idhost_read(file, text, sizeof text)) changed(text);
+  });
+}
+
+static long long done_seq(const char* name) {
+  char done[64], text[32];
+  snprintf(done, sizeof done, "%s.done", name);
+  return idhost_read(done, text, sizeof text) ? atoll(text) : -1;
+}
+
+static void set_done(const char* name, long long seq) {
+  char done[64], text[32];
+  snprintf(done, sizeof done, "%s.done", name);
+  snprintf(text, sizeof text, "%lld\n", seq);
+  idhost_write(done, text);
+}
+
+void idhost_requests(dispatch_queue_t queue, const char* module, const char* name, long long stale,
+                     bool (^handle)(const char* rest)) {
+  const char* file = strdup(name);
+  const char* mod = strdup(module);
+  __block long long done = done_seq(file);
+  __block long long pending = -1;  // the request not done yet, and when to try it next
+  __block double next_try = 0, backoff = 1;
+  char* rest = malloc(IDHOST_RECORD_MAX);  // lives as long as the daemon
+  idhost_watch(queue, file, 0.5, ^(const char* text) {
+    int version = 0, used = 0;
+    long long seq = 0;
+    if (sscanf(text, "%d %lld %n", &version, &seq, &used) != 2 || version != 1 || used <= 0) return;
+    if (seq <= done) return;
+    size_t n = strcspn(text + used, "\n");
+    if (n == 0 || n >= IDHOST_RECORD_MAX) return;
+    memcpy(rest, text + used, n);
+    rest[n] = 0;
+    pending = seq;
+    next_try = 0;
+    backoff = 1;
+  });
+  idhost_every(queue, 0.5, ^{
+    if (pending < 0) return;
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    double t = now.tv_sec + now.tv_nsec / 1e9;
+    if (t < next_try) return;
+    long long age = (long long)time(NULL) - pending / 1000;
+    bool finished = age > stale;
+    if (finished) idhost_log(mod, "dropped a request asked %lld s ago", age);
+    else finished = handle(rest);
+    if (finished) {
+      done = pending;
+      set_done(file, done);
+      pending = -1;
+      return;
+    }
+    next_try = t + backoff;
+    backoff = backoff * 2 > 30 ? 30 : backoff * 2;
   });
 }
 

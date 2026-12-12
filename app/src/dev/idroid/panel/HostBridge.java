@@ -21,6 +21,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * (write) the daemon picks up within a second. Runs while the screen is shown.
  */
 final class HostBridge {
+    /** The longest request the guest reads, in UTF-8 bytes (IDHOST_RECORD_MAX in guest/hostd/hostd.h). */
+    static final int RECORD_MAX = 4096;
+
     private static final String TAG = "iDroid";
 
     /** A file from iOS: its text, one line. Called on the observer's thread. */

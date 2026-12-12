@@ -38,7 +38,6 @@ public final class MainActivity extends Activity {
     private HomeReady homeReady;
     /** The host bridges in iOS's userland (guest/hostd); features register their files on it. */
     private HostBridge host;
-    private boolean askedPermissions;  // asked once: a refusal is not asked again by this activity
     private boolean watch;
     private boolean mac;
     private MacControls macControls;
@@ -483,13 +482,18 @@ public final class MainActivity extends Activity {
             PhotosOut.start(this);  // iOS's new photos and screenshots in Android's gallery
             ContactsSync.start(this);  // Android's contacts in iOS's Contacts (with the permission)
             CalendarSync.start(this);  // Android's events in iOS's Calendar (with the permission)
-            // Asked together, once: what a refusal leaves out is not asked again by this activity.
+            // Asked together, each once ever: a refusal is not asked again (kept in preferences;
+            // Android's settings for the app grant it later).
+            android.content.SharedPreferences asked = getSharedPreferences("panel", MODE_PRIVATE);
             java.util.ArrayList<String> ask = new java.util.ArrayList<>();
             if (!Notifications.permitted(this)) ask.add(android.Manifest.permission.POST_NOTIFICATIONS);
             if (!ContactsSync.permitted(this)) ask.add(android.Manifest.permission.READ_CONTACTS);
             if (!CalendarSync.permitted(this)) ask.add(android.Manifest.permission.READ_CALENDAR);
-            if (!ask.isEmpty() && !askedPermissions) {
-                askedPermissions = true;
+            ask.removeIf(perm -> asked.getBoolean("asked:" + perm, false));
+            if (!ask.isEmpty()) {
+                android.content.SharedPreferences.Editor ed = asked.edit();
+                for (String perm : ask) ed.putBoolean("asked:" + perm, true);
+                ed.apply();
                 requestPermissions(ask.toArray(new String[0]), HOST_REQUEST);
             }
         }

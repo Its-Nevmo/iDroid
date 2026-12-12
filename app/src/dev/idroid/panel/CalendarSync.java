@@ -5,7 +5,6 @@ package dev.idroid.panel;
 import android.Manifest;
 import android.content.ContentResolver;
 import android.content.Context;
-import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.provider.CalendarContract;
@@ -52,9 +51,10 @@ final class CalendarSync {
         if (running || !permitted(context)) return;
         running = true;
         Context c = context.getApplicationContext();
+        File home = Kernel.home(c);  // the device now: a switch meanwhile does not move the sync
         new Thread(() -> {
             try {
-                sync(c);
+                sync(c, home);
             } catch (RuntimeException e) {
                 Log.w(TAG, "calendar: sync failed", e);
             } finally {
@@ -72,10 +72,11 @@ final class CalendarSync {
         CalendarContract.Events.EVENT_TIMEZONE,
     };
 
-    private static void sync(Context c) {
-        SharedPreferences prefs = c.getSharedPreferences("calendar", Context.MODE_PRIVATE);
-        Map<String, ?> sentBefore = prefs.getAll();  // id -> hash of what was sent
-        File dir = new File(Kernel.home(c), "root/private/var/idroid/calendar-in");
+    private static void sync(Context c, File home) {
+        SyncState state = new SyncState(home, "calendar");
+        Map<String, String> sentBefore = new HashMap<>();  // id -> hash of what was sent
+        for (String k : state.values.stringPropertyNames()) sentBefore.put(k, state.values.getProperty(k));
+        File dir = new File(home, "root/private/var/idroid/calendar-in");
         long since = System.currentTimeMillis() - kPastDays * 86_400_000L;
         ContentResolver cr = c.getContentResolver();
         Map<String, String> now = new HashMap<>();
@@ -118,12 +119,11 @@ final class CalendarSync {
             }
         }
         if (!now.isEmpty()) {
-            SharedPreferences.Editor ed = prefs.edit();
             for (Map.Entry<String, String> m : now.entrySet()) {
-                if (m.getValue() == null) ed.remove(m.getKey());
-                else ed.putString(m.getKey(), m.getValue());
+                if (m.getValue() == null) state.values.remove(m.getKey());
+                else state.values.setProperty(m.getKey(), m.getValue());
             }
-            ed.apply();
+            state.save();
         }
         if (sent + deleted > 0) Log.i(TAG, "calendar: " + sent + " events and " + deleted + " deletions to iOS");
     }

@@ -8,7 +8,8 @@
 // The app (IosApps.java) lists them and pins shortcuts; a shortcut writes kLaunchFile
 //   1 SEQ BUNDLE-ID
 // (SEQ the time it was asked, ms since 1970) and this module opens that app
-// (openApplicationWithBundleID:). One asked more than kStale seconds before is dropped.
+// (openApplicationWithBundleID:). One refused is asked again until it is kStale seconds old
+// (idhost_requests), and one done is not done again.
 #include "hostd.h"
 
 #include <dlfcn.h>
@@ -39,7 +40,6 @@ static const long long kStale = 300;
 
 static NSObject* g_workspace;
 static NSString* g_last;
-static long long g_seq = -1;
 static NSData* (*g_png)(id image);
 
 static NSObject* workspace(void) {
@@ -130,25 +130,18 @@ static void look(void) {
   }
 }
 
-static void launch(const char* text) {
-  int version = 0;
-  long long seq = 0;
-  char bundle[256];
-  if (sscanf(text, "%d %lld %255s", &version, &seq, bundle) != 3 || version != 1 || seq == g_seq) return;
-  g_seq = seq;
-  if ((long long)time(NULL) - seq / 1000 > kStale) {
-    idhost_log(kName, "dropped a launch asked %lld s ago", (long long)time(NULL) - seq / 1000);
-    return;
-  }
+// Whether the app was opened; one refused (SpringBoard still starting) is asked again.
+static bool launch(const char* bundle) {
   NSObject* w = workspace();
   BOOL ok = [w respondsToSelector:@selector(openApplicationWithBundleID:)] &&
             [w openApplicationWithBundleID:[NSString stringWithUTF8String:bundle]];
   idhost_log(kName, "open %s: %s", bundle, ok ? "opened" : "refused");
+  return ok;
 }
 
 static void start(dispatch_queue_t queue) {
-  idhost_watch(queue, kLaunchFile, 0.5, ^(const char* text) {
-    launch(text);
+  idhost_requests(queue, kName, kLaunchFile, kStale, ^bool(const char* bundle) {
+    return launch(bundle);
   });
   idhost_every(queue, kPeriod, ^{
     @autoreleasepool {

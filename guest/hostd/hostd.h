@@ -39,6 +39,10 @@ bool idhost_write(const char* name, const char* text);
 // The same with `size` bytes that need not be text.
 bool idhost_write_bytes(const char* name, const void* bytes, size_t size);
 
+// The longest file a watch reads, in bytes, its version word and NUL included; the app
+// (HostBridge.RECORD_MAX) writes no longer request. A longer file is refused whole, not cut.
+#define IDHOST_RECORD_MAX 4096
+
 // kIDHostDir/name into `buf` (NUL-terminated, at most size - 1 bytes). false if there is none.
 bool idhost_read(const char* name, char* buf, size_t size);
 
@@ -46,6 +50,14 @@ bool idhost_read(const char* name, char* buf, size_t size);
 // (by its modification time and size), looking every `interval` seconds; at once for a
 // file already there.
 void idhost_watch(dispatch_queue_t queue, const char* name, double interval, void (^changed)(const char* text));
+
+// A request from the app, "1 SEQ REST" in kIDHostDir/name (SEQ: when it was asked, ms since
+// 1970, growing). `handle` gets REST on `queue` and says whether it was done; one not done is
+// tried again (after 1, 2, 4 ... 30 s: iOS may still be starting) until it is `stale` seconds
+// old. Done or dropped, its SEQ is kept in kIDHostDir/name.done, so a daemon that starts again
+// does not do it twice.
+void idhost_requests(dispatch_queue_t queue, const char* module, const char* name, long long stale,
+                     bool (^handle)(const char* rest));
 
 // Calls `tick` on `queue` every `interval` seconds, the first time at once.
 void idhost_every(dispatch_queue_t queue, double interval, void (^tick)(void));

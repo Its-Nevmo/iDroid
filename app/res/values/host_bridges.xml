@@ -9,8 +9,8 @@
     <string name="photos_target">Add to iOS Photos</string>
     <string name="photos_unavailable">iOS Photos is not available: set up iOS first.</string>
     <plurals name="photos_added">
-        <item quantity="one">%1$d of %2$d added: it shows in iOS Photos within seconds while iOS runs.</item>
-        <item quantity="other">%1$d of %2$d added: they show in iOS Photos within seconds while iOS runs.</item>
+        <item quantity="one">%1$d of %2$d queued for iOS Photos: it is imported within seconds while iOS runs (hostd.log says if Photos refuses it).</item>
+        <item quantity="other">%1$d of %2$d queued for iOS Photos: they are imported within seconds while iOS runs (hostd.log says if Photos refuses one).</item>
     </plurals>
     <string name="openurl_target">Open in iOS</string>
     <string name="openurl_unavailable">Cannot open in iOS: set up iOS first.</string>
