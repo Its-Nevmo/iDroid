@@ -25,7 +25,7 @@ const localeStamp = "private/var/idroid/locale.json"
 type localeSettings struct {
 	Locale    string   `json:"locale,omitempty"`
 	Languages []string `json:"languages,omitempty"`
-	Hour24    string   `json:"hour24,omitempty"` // "yes", "no", "": as the locale has it
+	Hour24    string   `json:"hour24,omitempty"` // "yes", "no", "": not said
 	Dark      string   `json:"dark,omitempty"`   // "yes", "no", "": not said
 	// Accessibility, from Android's display and accessibility settings.
 	TextSize     string `json:"textsize,omitempty"`     // a UIContentSizeCategory name; "": not said
@@ -102,7 +102,7 @@ func applyLocale(root string, want localeSettings) error {
 		global["AppleLanguages"] = langs
 		changed = true
 	}
-	if want.Hour24 != last.Hour24 {
+	if want.Hour24 != "" && want.Hour24 != last.Hour24 {
 		global["AppleICUForce24HourTime"] = want.Hour24 == "yes"
 		global["AppleICUForce12HourTime"] = want.Hour24 == "no"
 		changed = true
@@ -180,7 +180,7 @@ func applyLocale(root string, want localeSettings) error {
 	if err := os.MkdirAll(filepath.Dir(stamp), 0o755); err != nil {
 		return err
 	}
-	raw, _ := json.Marshal(want)
+	raw, _ := json.Marshal(stampAfter(last, want))
 	return os.WriteFile(stamp, raw, 0o644)
 }
 
@@ -189,8 +189,13 @@ func applyLocale(root string, want localeSettings) error {
 func mergePlist(path string, keys map[string]any) error {
 	doc := map[string]any{}
 	if raw, err := os.ReadFile(path); err == nil {
-		if _, err := plist.Unmarshal(raw, &doc); err != nil || doc == nil {
-			doc = map[string]any{}
+		// A file this cannot read as a dictionary is left as it is: rewriting it with only
+		// these keys would lose the rest of its preferences.
+		if _, err := plist.Unmarshal(raw, &doc); err != nil {
+			return fmt.Errorf("%s: %v", path, err)
+		}
+		if doc == nil {
+			return fmt.Errorf("%s: not a dictionary", path)
 		}
 	} else if !os.IsNotExist(err) {
 		return err
@@ -214,7 +219,7 @@ func localeCmd(args []string) error {
 	var s localeSettings
 	fl.StringVar(&s.Locale, "locale", "", "ICU locale, e.g. en_US")
 	langs := fl.String("languages", "", "BCP 47 languages, most wanted first, comma-separated")
-	fl.StringVar(&s.Hour24, "hour24", "", "yes or no: the clock's format; empty: the locale's")
+	fl.StringVar(&s.Hour24, "hour24", "", "yes or no: the clock's format; empty: leave it")
 	fl.StringVar(&s.Dark, "dark", "", "yes or no: dark appearance; empty: leave it")
 	fl.StringVar(&s.TextSize, "textsize", "", "UIContentSizeCategory name, e.g. UICTContentSizeCategoryXL; empty: leave it")
 	fl.StringVar(&s.ReduceMotion, "reducemotion", "", "yes or no: Reduce Motion; empty: leave it")
@@ -231,4 +236,36 @@ func localeCmd(args []string) error {
 		s.Keyboards = strings.Split(*kbs, ",")
 	}
 	return applyLocale(*root, s)
+}
+
+// stampAfter is the stamp once want is written over last: each setting want names replaces
+// last's, and a setting it leaves out keeps last's value, so a later run that names it again
+// with the same value does not overwrite what was chosen in iOS meanwhile.
+func stampAfter(last, want localeSettings) localeSettings {
+	next := last
+	if want.Locale != "" {
+		next.Locale = want.Locale
+	}
+	if len(want.Languages) > 0 {
+		next.Languages = want.Languages
+	}
+	if want.Hour24 != "" {
+		next.Hour24 = want.Hour24
+	}
+	if want.Dark != "" {
+		next.Dark = want.Dark
+	}
+	if want.TextSize != "" {
+		next.TextSize = want.TextSize
+	}
+	if want.ReduceMotion != "" {
+		next.ReduceMotion = want.ReduceMotion
+	}
+	if want.BoldText != "" {
+		next.BoldText = want.BoldText
+	}
+	if len(want.Keyboards) > 0 {
+		next.Keyboards = want.Keyboards
+	}
+	return next
 }

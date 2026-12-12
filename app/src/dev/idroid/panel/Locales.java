@@ -35,11 +35,13 @@ final class Locales {
         cmd.add("locale");
         cmd.add("-root");
         cmd.add(root.getPath());
-        Locale l = Locale.getDefault();
+        // The region and format locale is the first of the user's languages: Locale.getDefault()
+        // can be a later one, the first this app has resources for.
+        LocaleList all = LocaleList.getDefault();
+        Locale l = all.isEmpty() ? Locale.getDefault() : all.get(0);
         cmd.add("-locale");
         cmd.add(iosLocale(l));
         StringBuilder langs = new StringBuilder();
-        LocaleList all = LocaleList.getDefault();
         for (int i = 0; i < all.size(); i++) {
             if (i > 0) langs.append(',');
             langs.append(all.get(i).toLanguageTag());

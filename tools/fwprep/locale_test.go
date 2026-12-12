@@ -88,3 +88,46 @@ func TestApplyLocaleRejects(t *testing.T) {
 		}
 	}
 }
+
+// A run that names only some settings keeps the others' stamp: a choice made in iOS
+// afterwards stays when the next run names them again with Android's unchanged values.
+func TestApplyLocalePartialKeepsStamp(t *testing.T) {
+	root := t.TempDir()
+	prefs := filepath.Join(root, "private/var/mobile/Library/Preferences")
+	style := filepath.Join(prefs, "com.apple.uikitservices.userInterfaceStyleMode.plist")
+	if err := applyLocale(root, localeSettings{Dark: "yes"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePlist(style, map[string]any{"UserInterfaceStyleMode": 1}); err != nil { // light, chosen in iOS
+		t.Fatal(err)
+	}
+	if err := applyLocale(root, localeSettings{Locale: "de_DE"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyLocale(root, localeSettings{Locale: "de_DE", Dark: "yes"}); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := readDict(t, style)["UserInterfaceStyleMode"].(uint64); !ok || v != 1 {
+		t.Fatalf("iOS's appearance overwritten: %#v", v)
+	}
+}
+
+// A preference file that cannot be read as a dictionary is left as it is.
+func TestApplyLocaleUndecodableKept(t *testing.T) {
+	root := t.TempDir()
+	prefs := filepath.Join(root, "private/var/mobile/Library/Preferences")
+	if err := os.MkdirAll(prefs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	global := filepath.Join(prefs, ".GlobalPreferences.plist")
+	bad := []byte("bplist00 not really")
+	if err := os.WriteFile(global, bad, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyLocale(root, localeSettings{Locale: "en_US"}); err == nil {
+		t.Error("an undecodable file was taken")
+	}
+	if raw, _ := os.ReadFile(global); string(raw) != string(bad) {
+		t.Errorf("file changed: %q", raw)
+	}
+}
