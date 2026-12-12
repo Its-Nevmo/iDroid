@@ -22,7 +22,10 @@ import android.util.Log;
  * Android alarm clock for the earliest. When it goes off and iOS is not running (the app was
  * closed, or the phone restarted), it rings as an alarm notification that opens iOS; while iOS
  * runs, iOS's own alarm rings and this stays quiet. The next is set as the list says, again at
- * Android's start (RECEIVE_BOOT_COMPLETED).
+ * Android's start (RECEIVE_BOOT_COMPLETED). It is the app process's (Notifications' bridge),
+ * not the activity's, so a change iOS writes after the app leaves the screen still counts.
+ * Without the exact alarm permission (Android 12+, SCHEDULE_EXACT_ALARM not granted) the
+ * alarm is inexact and can come late; one more than LATE late is not rung.
  */
 final class Alarms implements HostBridge.Handler {
     static final String FILE = "alarms";
@@ -70,8 +73,8 @@ final class Alarms implements HostBridge.Handler {
         return best;
     }
 
-    private static PendingIntent ring(Context c, String title) {
-        Intent i = new Intent(c, Ringer.class).setAction(ACTION).putExtra("title", title);
+    private static PendingIntent ring(Context c, String title, long at) {
+        Intent i = new Intent(c, Ringer.class).setAction(ACTION).putExtra("title", title).putExtra("at", at);
         return PendingIntent.getBroadcast(c, 0, i, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     }
 
@@ -86,11 +89,11 @@ final class Alarms implements HostBridge.Handler {
         if (am == null) return;
         String[] n = next(c, System.currentTimeMillis());
         if (n == null) {
-            am.cancel(ring(c, ""));
+            am.cancel(ring(c, "", 0));
             return;
         }
         long at = Long.parseLong(n[0]);
-        PendingIntent pi = ring(c, n[1]);
+        PendingIntent pi = ring(c, n[1], at);
         try {
             if (android.os.Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()) {
                 am.setAlarmClock(new AlarmManager.AlarmClockInfo(at, open(c)), pi);
@@ -110,13 +113,13 @@ final class Alarms implements HostBridge.Handler {
             PendingResult result = goAsync();  // Kernel.running asks the panel's port: not on the main thread
             new Thread(() -> {
                 try {
-                    if (ACTION.equals(intent.getAction()) && !Kernel.running(c)) {
+                    long at = intent.getLongExtra("at", 0);
+                    // An inexact alarm (no exact alarm permission) can come late: one more
+                    // than LATE after its time is not rung. The next is set either way.
+                    boolean due = at > 0 && System.currentTimeMillis() - at <= LATE;
+                    if (ACTION.equals(intent.getAction()) && due && !Kernel.running(c)) {
                         String title = intent.getStringExtra("title");
-                        if (title == null || title.isEmpty()) {
-                            String[] due = next(c, System.currentTimeMillis() - LATE);
-                            title = due == null ? "" : due[1];
-                        }
-                        notifyAlarm(c, title);
+                        notifyAlarm(c, title == null ? "" : title);
                     }
                     schedule(c);
                 } finally {

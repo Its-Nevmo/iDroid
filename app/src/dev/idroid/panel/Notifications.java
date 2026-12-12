@@ -28,23 +28,40 @@ final class Notifications implements HostBridge.Handler {
     private final Context context;
     private final SharedPreferences prefs;
     private final HostBridge bridge;
+    private final java.io.File home;  // the device whose files the bridge watches
+    private final String seqKey;
     private long seq;  // the newest handled, kept across app processes
 
     private Notifications(Context c) {
         context = c.getApplicationContext();
+        home = Kernel.home(context);
+        seqKey = "seq:" + home.getName();  // each device's daemon numbers its own
         prefs = context.getSharedPreferences("notifications", Context.MODE_PRIVATE);
-        seq = prefs.getLong("seq", 0);
+        seq = prefs.getLong(seqKey, 0);
         bridge = new HostBridge(context);
         bridge.on(FILE, this);
+        bridge.on(Alarms.FILE, new Alarms(context));  // the process's, as notifications: not the window's
     }
 
-    /** Starts watching, once a process; later calls only say whether iOS is on the screen. */
+    /**
+     * Starts watching the current device's files, once a process; a later call only says
+     * whether iOS is on the screen, unless the device has changed (a switch in Settings
+     * recreates the activity in the same process): then the bridge moves to the new one.
+     */
     static synchronized void start(Context c, boolean onScreen) {
         shown = onScreen;
+        if (instance != null && !instance.home.equals(Kernel.home(c))) stop();
         if (instance == null) {
             instance = new Notifications(c);
             instance.bridge.start();
         }
+    }
+
+    /** Stops watching (a device switch): the next start watches the device then current. */
+    static synchronized void stop() {
+        if (instance == null) return;
+        instance.bridge.stop();
+        instance = null;
     }
 
     static void shown(boolean onScreen) {
@@ -90,7 +107,7 @@ final class Notifications implements HostBridge.Handler {
         }
         if (newest != seq) {
             seq = newest;
-            prefs.edit().putLong("seq", seq).apply();
+            prefs.edit().putLong(seqKey, seq).apply();
         }
     }
 
