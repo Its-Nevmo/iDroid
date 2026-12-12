@@ -74,7 +74,17 @@ final class HostBridge {
     /** kIDHostDir/name's text as it is now; null if there is none. */
     String read(String name) {
         String text = read(new File(dir, name));
-        return text == null ? null : text.trim();
+        return text == null ? null : record(text);
+    }
+
+    /**
+     * The text without the line ends after its last record. Not trim(): a record's last field
+     * may be empty, and its tab before the newline is part of it (an untitled timer).
+     */
+    static String record(String text) {
+        int end = text.length();
+        while (end > 0 && (text.charAt(end - 1) == '\n' || text.charAt(end - 1) == '\r')) end--;
+        return text.substring(0, end);
     }
 
     private void deliver(String name) {
@@ -83,7 +93,7 @@ final class HostBridge {
         String text = read(new File(dir, name));
         if (text == null) return;
         try {
-            h.onText(text.trim());
+            h.onText(record(text));
         } catch (RuntimeException e) {
             Log.w(TAG, "host bridge: " + name + ": " + text, e);
         }
