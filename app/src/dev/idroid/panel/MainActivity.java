@@ -102,7 +102,6 @@ public final class MainActivity extends Activity {
         if (device.ios()) {  // idroid-hostd is built for iOS (GuestFiles)
             host = new HostBridge(this);
             host.on(Brightness.FILE, new Brightness(this));  // iOS's brightness slider is this screen's
-            host.on(Alarms.FILE, new Alarms(this));  // iOS's alarms ring on Android when iOS is not running
             modes = new SystemModes(this, host);
         }
         if (watch) setContentView(withWatchCase(panel));
