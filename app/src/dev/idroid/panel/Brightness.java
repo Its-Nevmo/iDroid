@@ -23,6 +23,7 @@ final class Brightness implements HostBridge.Handler {
     // idea of the brightness may be anything (0 would make this screen all but black at every
     // start), and a level left from an earlier run is not this one's.
     private float baseline = Float.NaN;
+    private String session;  // the daemon run the baseline is from (the file's fourth field)
 
     Brightness(Activity activity) {
         this.activity = activity;
@@ -36,6 +37,14 @@ final class Brightness implements HostBridge.Handler {
         float level = Float.parseFloat(f[2]);
         if (s == seq || Float.isNaN(level)) return;
         seq = s;
+        // A new daemon run (a new boot): its first level is where backboardd starts, not a
+        // move of the slider, whatever the last run's was.
+        String run = f.length > 3 ? f[3] : null;
+        if (run != null && !run.equals(session)) {
+            session = run;
+            baseline = level;
+            return;
+        }
         if (Float.isNaN(baseline)) {
             baseline = level;
             return;

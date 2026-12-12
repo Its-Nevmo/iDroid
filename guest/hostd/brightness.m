@@ -59,13 +59,14 @@ static double level(void) {
 
 static void start(dispatch_queue_t queue) {
   g_seq = (long long)time(NULL) * 1000;  // grows across the daemon's runs too
+  const long long session = g_seq;      // this run's: its first level is no slider move
   idhost_every(queue, kPeriod, ^{
     double v = level();
     if (isnan(v)) return;
     v = v < 0 ? 0 : v > 1 ? 1 : v;
     if (g_sent >= 0 && fabs(v - g_sent) < kStep) return;
     char line[64];
-    snprintf(line, sizeof line, "1 %lld %.4f\n", ++g_seq, v);
+    snprintf(line, sizeof line, "1 %lld %.4f %lld\n", ++g_seq, v, session);
     if (!idhost_write(kFile, line)) {
       idhost_log(kName, "cannot write %s", kFile);
       return;
