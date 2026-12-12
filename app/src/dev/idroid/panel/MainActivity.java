@@ -432,7 +432,6 @@ public final class MainActivity extends Activity {
     @Override
     protected void onStart() {
         super.onStart();
-        BackgroundService.start(this);  // iOS keeps running while the app is elsewhere
         final android.content.Context app = getApplicationContext();
         final PanelLink startLink = link;
         final AudioLink startSound = new AudioLink();
@@ -458,6 +457,8 @@ public final class MainActivity extends Activity {
             }
             else if (Kernel.started())
                 panel.clearFailure();  // a new system: the failure the last boot ended with is not its own
+            if (state == Kernel.State.RUNNING) BackgroundService.start(app);  // iOS keeps running while the app is elsewhere
+            else BackgroundService.stop();
             if (state == Kernel.State.RUNNING && Kernel.started()) watchBoot(app);
         }, "boot").start();
         if (!isInPictureInPictureMode()) openCameraLink();
@@ -501,6 +502,7 @@ public final class MainActivity extends Activity {
             for (int i = 0; i < 150; i++) {
                 android.os.SystemClock.sleep(2000);
                 if (!Kernel.ended()) continue;
+                Kernel.report(boot, BackgroundService::stop);  // this boot's system is gone
                 String why = Kernel.why(app);
                 Kernel.report(boot, () -> panel.showFailure(  // unless a later boot took over
                         Device.current(app).words(app.getString(R.string.status_failed)).toString(),
