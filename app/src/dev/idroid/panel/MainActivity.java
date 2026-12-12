@@ -442,7 +442,8 @@ public final class MainActivity extends Activity {
         super.onStart();
         final android.content.Context app = getApplicationContext();
         final PanelLink startLink = link;
-        final AudioLink startSound = new AudioLink();
+        AudioLink kept = host != null ? NowPlaying.takeBack() : null;  // if iOS played on while the app was away
+        final AudioLink startSound = kept != null ? kept : new AudioLink();
         sound = startSound;
         new Thread(() -> {  // (it looks for a running system over the network first)
             boolean first = Setup.firstBoot(app);  // before the boot: it makes what tells
@@ -480,6 +481,7 @@ public final class MainActivity extends Activity {
         if (host != null) {
             host.start();
             Notifications.start(this, true);  // iOS's notifications go to the shade while it is not shown
+            NowPlaying.start(this, () -> link);  // what iOS plays, in Android's media controls
             if (!Notifications.permitted(this) && !askedNotifications) {
                 askedNotifications = true;
                 requestPermissions(new String[] {android.Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATIONS_REQUEST);
@@ -592,7 +594,7 @@ public final class MainActivity extends Activity {
         audio.unregisterAudioDeviceCallback(deviceCallback);
         unregisterReceiver(ringerMode);
         if (volume != null) volume.stop();
-        if (sound != null) sound.stop();
+        if (sound != null && !NowPlaying.keep(sound)) sound.stop();  // while iOS plays, its sound goes on
         link.stop();
         if (homeReady != null) homeReady.stop();
         link = new PanelLink(panel, this);
