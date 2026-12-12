@@ -55,6 +55,15 @@ bool prepare_write(uint64_t, uint64_t) { return false; }
 namespace kevent {
 void socket_connecting(int) {}
 }  // namespace kevent
+namespace torch {
+bool is_inherited_writable(int) { return false; }
+bool is_writable_fd(int) { return false; }
+}  // namespace torch
+namespace wifi {
+int open_kev_socket() { return -1; }
+int open_route_socket() { return -1; }
+void on_fd_closed(int) {}
+}  // namespace wifi
 }  // namespace idroid
 
 namespace idroid::trap {
