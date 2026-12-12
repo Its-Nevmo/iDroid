@@ -36,7 +36,7 @@ public final class MainActivity extends Activity {
     private PanelView panel;
     private GuestQuickActions quickActions;
     private HomeReady homeReady;
-    private Runnable halt;  // Kernel.onHalt while this activity is the one
+    private Kernel.EndListener end;  // Kernel.onEnd while this activity is the one
     private boolean watch;
     private boolean mac;
     private MacControls macControls;
@@ -79,8 +79,19 @@ public final class MainActivity extends Activity {
         BatteryLink.start(this);  // the phone's battery, for the iOS running here
         TorchLink.start(this);    // the phone's camera LED, for the iOS running here
         // Power Off in iOS: the system is off, and so is this window (the next start boots it).
-        halt = () -> runOnUiThread(this::finishAndRemoveTask);
-        Kernel.onHalt = halt;
+        // Restart: it boots again, and the activity is made again for the new system's links.
+        end = restart -> {
+            if (!restart) {
+                runOnUiThread(this::finishAndRemoveTask);
+                return;
+            }
+            android.content.Context app = getApplicationContext();
+            Kernel.boot(app);
+            runOnUiThread(() -> {
+                if (!isFinishing() && !isDestroyed()) recreate();
+            });
+        };
+        Kernel.onEnd = end;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         // The whole screen, under the system bars and around a camera cutout, as the
         // phone's own panel goes around its.
@@ -586,7 +597,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        if (Kernel.onHalt == halt) Kernel.onHalt = null;
+        if (Kernel.onEnd == end) Kernel.onEnd = null;
         super.onDestroy();
     }
 }

@@ -292,6 +292,10 @@ int32_t audit_auid_of(int32_t asid) {
   return s ? s->auid : -1;
 }
 
+// launchd's exit status after reboot(): the app (Kernel.watchEnd) tells a shut down from a
+// restart by it when ikernel.reboot is missing.
+constexpr int kRebootHaltStatus = 'H', kRebootRestartStatus = 'R';
+
 bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
   switch (n) {
     case B_reboot: {
@@ -309,16 +313,21 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
         *out = Sys::fail(d::EPERM_);
         return true;
       }
+      // Said twice: in the file, and in launchd's exit status ('H' or 'R'), which the app
+      // reads when the file could not be written whole.
       char marker[path::kMax + 32];
       snprintf(marker, sizeof marker, "%s/../ikernel.reboot", path::root());
-      if (FILE* f = fopen(marker, "w")) {
-        fputs(halt ? "halt\n" : "restart\n", f);
-        fclose(f);
-      } else {
+      const char* word = halt ? "halt\n" : "restart\n";
+      FILE* f = fopen(marker, "w");
+      bool written = f && fputs(word, f) >= 0;
+      if (f && fclose(f) != 0) written = false;
+      if (!written) {
         logf("ikernel: %s: %s", marker, strerror(errno));
+        unlink(marker);  // a partial file is no answer; the status still is
       }
-      proc::on_exit(0);
-      _exit(0);
+      const int status = halt ? kRebootHaltStatus : kRebootRestartStatus;
+      proc::on_exit(status << 8);
+      _exit(status);
     }
     case B_memorystatus_control: {
       // (command, pid, flags, buffer, buffersize)
