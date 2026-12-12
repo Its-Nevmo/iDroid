@@ -23,16 +23,20 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * iOS to Android, for any file: iOS's Files app has a folder "Send to Android" in On My iPhone
  * (made here once iOS has made On My iPhone); what is saved or moved there (Share > Save to
  * Files, from any app) goes to Android's Download/iOS folder, is taken out of the folder, and is
  * announced with a notification that opens it. A look every few seconds, for the life of the
- * app's process; a file is taken once its size has held for one look. Safari's downloads are
- * copied there as well (copyDownloads).
+ * app's process; a file is taken once its size and time have held for one look and no process
+ * has it open (closed). It is removed only if it did not change while it was copied. Safari's
+ * downloads are copied there as well (copyDownloads). Each look also tells Android when the
+ * Files roots change (IosFiles.rootsChanged).
  */
 final class SendToAndroid {
     private static final String TAG = "iDroid";
@@ -42,8 +46,9 @@ final class SendToAndroid {
     private static SendToAndroid instance;
 
     private final Context context;
-    private final Map<String, Long> sizes = new HashMap<>();
+    private final Map<String, String> sizes = new HashMap<>();  // path: "size time" at the last look
     private Handler handler;
+    private String roots;  // IosFiles.rootsState at the last look
 
     private SendToAndroid(Context c) {
         context = c.getApplicationContext();
@@ -58,8 +63,53 @@ final class SendToAndroid {
         instance.handler.post(instance::look);
     }
 
+    private static String version(File f) {
+        return f.length() + " " + f.lastModified();
+    }
+
+    /** Whether f has held its size and time since the last look (and is not empty, for a download). */
+    private boolean settled(File f) {
+        String now = version(f);
+        String before = sizes.put(f.getPath(), now);
+        return now.equals(before);
+    }
+
+    /**
+     * Whether a process has f open: iOS's processes are this app's uid, so their descriptors
+     * are readable in /proc. False where /proc cannot be read (then settled() alone decides).
+     */
+    private static boolean open(File f) {
+        String path;
+        try {
+            path = f.getCanonicalPath();
+        } catch (IOException e) {
+            return true;
+        }
+        File[] procs = new File("/proc").listFiles();
+        if (procs == null) return false;
+        for (File p : procs) {
+            String name = p.getName();
+            if (name.isEmpty() || !Character.isDigit(name.charAt(0))) continue;
+            File[] fds = new File(p, "fd").listFiles();
+            if (fds == null) continue;
+            for (File fd : fds) {
+                try {
+                    if (path.equals(java.nio.file.Files.readSymbolicLink(fd.toPath()).toString())) return true;
+                } catch (IOException | RuntimeException e) {
+                    // gone meanwhile, or not ours
+                }
+            }
+        }
+        return false;
+    }
+
     private void look() {
         try {
+            String state = IosFiles.rootsState(context);
+            if (!state.equals(roots)) {
+                roots = state;
+                IosFiles.rootsChanged(context);
+            }
             File storage = IosFiles.localStorage(context);
             if (storage != null) {
                 File dir = new File(storage, FOLDER);
@@ -72,18 +122,22 @@ final class SendToAndroid {
                 if (files != null) {
                     for (File f : files) {
                         if (f.getName().startsWith(".")) continue;
-                        Long before = sizes.put(f.getPath(), f.length());
-                        if (before == null || before != f.length()) continue;  // still being written
-                        sizes.remove(f.getPath());
+                        if (!settled(f) || open(f)) continue;  // still being written
+                        String v = version(f);
                         Uri u = export(f);
-                        if (u != null) {
-                            if (!f.delete()) Log.w(TAG, "send to Android: cannot remove " + f);
-                            announce(f.getName(), u);
+                        if (u == null) continue;  // tried again next look
+                        if (!v.equals(version(f)) || open(f)) {
+                            // Written to while it was copied: the copy is not the file.
+                            context.getContentResolver().delete(u, null, null);
+                            continue;
                         }
+                        sizes.remove(f.getPath());
+                        if (!f.delete()) Log.w(TAG, "send to Android: cannot remove " + f);
+                        announce(f.getName(), u);
                     }
                 }
             }
-            if (storage != null) copyDownloads(new File(storage, "Downloads"));
+            copyDownloads(storage != null ? new File(storage, "Downloads") : null);
         } catch (RuntimeException e) {
             Log.w(TAG, "send to Android: look failed", e);
         }
@@ -92,34 +146,56 @@ final class SendToAndroid {
 
     /**
      * Safari's downloads (On My iPhone/Downloads), copied to Download/iOS as they finish: files
-     * there modified after the mark (set to the first run's time), once their size has held for
-     * one look. They stay in iOS.
+     * there modified after the mark, once their size and time have held for one look and no
+     * process has them open. They stay in iOS. The mark starts at the first look of a device
+     * (whether or not Downloads exists yet) and moves only past files copied: one still being
+     * written, or whose copy failed, keeps it behind, and the copies made past it are kept in
+     * "done" so that they are not made again.
      */
     private void copyDownloads(File dir) {
-        File[] files = dir.listFiles(File::isFile);
-        if (files == null) return;
         android.content.SharedPreferences prefs = context.getSharedPreferences("send-to-android", Context.MODE_PRIVATE);
-        long since = prefs.getLong("downloads-since", 0);
+        String device = Device.current(context).name();
+        String sinceKey = "downloads-since:" + device, doneKey = "downloads-done:" + device;
+        long since = prefs.getLong(sinceKey, 0);
         if (since == 0) {
-            prefs.edit().putLong("downloads-since", System.currentTimeMillis()).apply();
+            prefs.edit().putLong(sinceKey, System.currentTimeMillis()).apply();
             return;
         }
-        long newest = since;
-        boolean settling = false;
+        File[] files = dir != null ? dir.listFiles(File::isFile) : null;
+        if (files == null) return;
+        Set<String> done = new HashSet<>(prefs.getStringSet(doneKey, new HashSet<>()));
+        long newest = since, waiting = Long.MAX_VALUE;  // waiting: the oldest file not yet copied
         for (File f : files) {
             long m = f.lastModified();
             if (f.getName().startsWith(".") || m <= since) continue;
-            Long before = sizes.put(f.getPath(), f.length());
-            if (before == null || before != f.length() || f.length() == 0) {
-                settling = true;
+            String key = f.getName() + "\n" + version(f);
+            if (done.contains(key)) {
+                newest = Math.max(newest, m);
+                continue;
+            }
+            if (f.length() == 0 || !settled(f) || open(f)) {
+                waiting = Math.min(waiting, m);
+                continue;
+            }
+            Uri u = export(f);
+            if (u == null || !key.equals(f.getName() + "\n" + version(f))) {
+                if (u != null) context.getContentResolver().delete(u, null, null);
+                waiting = Math.min(waiting, m);  // failed or changed: again at a later look
                 continue;
             }
             sizes.remove(f.getPath());
-            Uri u = export(f);
-            if (u != null) announce(f.getName(), u);
+            announce(f.getName(), u);
+            done.add(key);
             newest = Math.max(newest, m);
         }
-        if (!settling && newest > since) prefs.edit().putLong("downloads-since", newest).apply();
+        long mark = waiting == Long.MAX_VALUE ? newest : Math.max(since, Math.min(newest, waiting - 1));
+        // What the mark now covers needs no record.
+        Set<String> kept = new HashSet<>();
+        for (String k : done) {
+            String[] parts = k.substring(k.indexOf('\n') + 1).split(" ");
+            if (parts.length == 2 && Long.parseLong(parts[1]) > mark) kept.add(k);
+        }
+        prefs.edit().putLong(sinceKey, mark).putStringSet(doneKey, kept).apply();
     }
 
     static String mime(String name) {

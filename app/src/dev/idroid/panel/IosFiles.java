@@ -31,7 +31,8 @@ import java.util.Locale;
  * storage, but with document ids that name a root and a path in it (never a path of this
  * device), and every path checked to stay inside its root, through links too.
  *
- * Two roots:
+ * Two roots for each iOS device installed (the phone, the iPad), each id naming its device, so
+ * a document kept by another app stays that device's after the app switches devices:
  *  - "On My iPhone": the Files app's own storage (the FileProvider.LocalStorage app group's
  *    "File Provider Storage"), once iOS's Files app has made it. What Android puts there shows
  *    in iOS's Files app under On My iPhone.
@@ -47,6 +48,7 @@ public final class IosFiles extends DocumentsProvider {
     static final String AUTHORITY = "dev.idroid.panel.files";
 
     private static final String FILES = "files", MOBILE = "mobile";
+    // Root ids: DEVICE.KIND, as "phone.files"; document ids: ROOT:PATH, as "phone.files:Notes/a.txt".
     private static final String LOCAL_STORAGE = "group.com.apple.FileProvider.LocalStorage";
     private static final String METADATA = ".com.apple.mobile_container_manager.metadata.plist";
 
@@ -64,21 +66,17 @@ public final class IosFiles extends DocumentsProvider {
         return true;
     }
 
-    static File mobile(Context c) {
-        return new File(Kernel.home(c), "root/private/var/mobile");
+    static File mobile(Context c, Device d) {
+        return new File(d.home(c), "root/private/var/mobile");
     }
 
-    private File mobile() {
-        return mobile(getContext());
-    }
-
-    /** The Files app's On My iPhone folder, null until iOS has made it. */
-    private File localStorage() {
-        return localStorage(getContext());
-    }
-
+    /** The Files app's On My iPhone folder of the device the app is now, null until iOS has made it. */
     static File localStorage(Context c) {
-        File[] groups = new File(mobile(c), "Containers/Shared/AppGroup").listFiles();
+        return localStorage(c, Device.current(c));
+    }
+
+    static File localStorage(Context c, Device d) {
+        File[] groups = new File(mobile(c, d), "Containers/Shared/AppGroup").listFiles();
         if (groups == null) return null;
         for (File g : groups) {
             File storage = new File(g, "File Provider Storage");
@@ -98,9 +96,26 @@ public final class IosFiles extends DocumentsProvider {
         return null;
     }
 
+    private static String rootId(Device d, String kind) {
+        return d.name().toLowerCase(Locale.ROOT) + "." + kind;
+    }
+
+    /** The iOS device a root id names, if it is installed; null otherwise (never the current one instead). */
+    private Device device(String root) {
+        int dot = root.indexOf('.');
+        if (dot < 0) return null;
+        for (Device d : Device.values())
+            if (d.ios() && d.name().toLowerCase(Locale.ROOT).equals(root.substring(0, dot)))
+                return d.installed(getContext()) ? d : null;
+        return null;
+    }
+
     private File base(String root) {
-        if (FILES.equals(root)) return localStorage();
-        if (MOBILE.equals(root)) return mobile();
+        Device d = device(root);
+        if (d == null) return null;
+        String kind = root.substring(root.indexOf('.') + 1);
+        if (FILES.equals(kind)) return localStorage(getContext(), d);
+        if (MOBILE.equals(kind)) return mobile(getContext(), d);
         return null;
     }
 
@@ -109,7 +124,11 @@ public final class IosFiles extends DocumentsProvider {
         int colon = id.indexOf(':');
         File base = colon < 0 ? null : base(id.substring(0, colon));
         if (base == null) throw new FileNotFoundException("no root for " + id);
-        String rel = id.substring(colon + 1);
+        return inside(base, id.substring(colon + 1), id);
+    }
+
+    /** base/rel, if it stays inside base through links; throws otherwise. */
+    private static File inside(File base, String rel, String id) throws FileNotFoundException {
         File f = rel.isEmpty() ? base : new File(base, rel);
         try {
             String b = base.getCanonicalPath(), p = f.getCanonicalPath();
@@ -118,6 +137,22 @@ public final class IosFiles extends DocumentsProvider {
             throw new FileNotFoundException(id + ": " + e.getMessage());
         }
         return f;
+    }
+
+    /**
+     * Tells Android to read the roots again: they come and go with a device's firmware and
+     * with its Files app's storage, and Android keeps the list it read last.
+     */
+    static void rootsChanged(Context c) {
+        c.getContentResolver().notifyChange(DocumentsContract.buildRootsUri(AUTHORITY), null, false);
+    }
+
+    /** What queryRoots would list now, to tell when it changes (SendToAndroid looks). */
+    static String rootsState(Context c) {
+        StringBuilder b = new StringBuilder();
+        for (Device d : Device.listed())
+            if (d.ios() && d.installed(c)) b.append(d.name()).append(localStorage(c, d) != null ? "+" : "-");
+        return b.toString();
     }
 
     private String id(String parentId, String name) {
@@ -138,20 +173,25 @@ public final class IosFiles extends DocumentsProvider {
     @Override
     public Cursor queryRoots(String[] projection) {
         MatrixCursor c = new MatrixCursor(projection != null ? projection : ROOT_COLUMNS);
-        if (!Kernel.hasFirmware(getContext())) return c;
-        File files = localStorage();
-        if (files != null) addRoot(c, FILES, R.string.files_root_files, R.string.files_root_files_summary, files);
-        addRoot(c, MOBILE, R.string.files_root_mobile, R.string.files_root_mobile_summary, mobile());
+        Context ctx = getContext();
+        for (Device d : Device.listed()) {
+            if (!d.ios() || !d.installed(ctx)) continue;
+            File files = localStorage(ctx, d);
+            if (files != null) addRoot(c, d, FILES, R.string.files_root_files, R.string.files_root_files_summary, files);
+            addRoot(c, d, MOBILE, R.string.files_root_mobile, R.string.files_root_mobile_summary, mobile(ctx, d));
+        }
+        c.setNotificationUri(ctx.getContentResolver(), DocumentsContract.buildRootsUri(AUTHORITY));
         return c;
     }
 
-    private void addRoot(MatrixCursor c, String id, int title, int summary, File dir) {
+    private void addRoot(MatrixCursor c, Device d, String kind, int title, int summary, File dir) {
         if (!dir.isDirectory()) return;
+        String id = rootId(d, kind);
         MatrixCursor.RowBuilder row = c.newRow();
         row.add(Root.COLUMN_ROOT_ID, id);
         row.add(Root.COLUMN_DOCUMENT_ID, id + ":");
-        row.add(Root.COLUMN_TITLE, getContext().getString(title));
-        row.add(Root.COLUMN_SUMMARY, getContext().getString(summary));
+        row.add(Root.COLUMN_TITLE, d.words(getContext().getString(title)).toString());
+        row.add(Root.COLUMN_SUMMARY, d.words(getContext().getString(summary)).toString());
         row.add(Root.COLUMN_FLAGS, Root.FLAG_SUPPORTS_CREATE | Root.FLAG_LOCAL_ONLY | Root.FLAG_SUPPORTS_IS_CHILD);
         row.add(Root.COLUMN_ICON, R.mipmap.ic_launcher);
         row.add(Root.COLUMN_AVAILABLE_BYTES, dir.getUsableSpace());
@@ -171,14 +211,18 @@ public final class IosFiles extends DocumentsProvider {
     public Cursor queryChildDocuments(String parentId, String[] projection, String sortOrder)
             throws FileNotFoundException {
         MatrixCursor c = new MatrixCursor(projection != null ? projection : DOCUMENT_COLUMNS);
-        File[] children = file(parentId).listFiles();
+        // The root is found once for the listing, not once a child (the Files app's storage is a search).
+        int colon = parentId.indexOf(':');
+        File base = colon < 0 ? null : base(parentId.substring(0, colon));
+        if (base == null) throw new FileNotFoundException("no root for " + parentId);
+        File[] children = inside(base, parentId.substring(colon + 1), parentId).listFiles();
         if (children != null) {
             for (File f : children) {
                 // Dot files are iOS's bookkeeping (.Trashes, the container manager's metadata).
                 if (f.getName().startsWith(".")) continue;
                 String childId = id(parentId, f.getName());
                 try {
-                    file(childId);  // a link that leaves the root is not shown
+                    inside(base, childId.substring(colon + 1), childId);  // a link that leaves the root is not shown
                 } catch (FileNotFoundException e) {
                     continue;
                 }
@@ -203,8 +247,10 @@ public final class IosFiles extends DocumentsProvider {
             flags |= Document.FLAG_SUPPORTS_DELETE | Document.FLAG_SUPPORTS_RENAME;
         MatrixCursor.RowBuilder row = c.newRow();
         row.add(Document.COLUMN_DOCUMENT_ID, id);
-        row.add(Document.COLUMN_DISPLAY_NAME, top ? getContext().getString(
-                FILES.equals(root(id)) ? R.string.files_root_files : R.string.files_root_mobile) : f.getName());
+        String root = root(id);
+        Device d = top ? device(root) : null;
+        row.add(Document.COLUMN_DISPLAY_NAME, top ? (d != null ? d : Device.PHONE).words(getContext().getString(
+                root.endsWith("." + FILES) ? R.string.files_root_files : R.string.files_root_mobile)).toString() : f.getName());
         row.add(Document.COLUMN_MIME_TYPE, mime(f));
         row.add(Document.COLUMN_SIZE, f.isDirectory() ? null : f.length());
         row.add(Document.COLUMN_LAST_MODIFIED, f.lastModified());
