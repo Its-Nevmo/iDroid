@@ -23,14 +23,10 @@
 #import <Foundation/Foundation.h>
 #include <objc/runtime.h>
 #include <stdio.h>
-#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 static const char kFix[] = "/private/var/idroid/location";
-// Made the one time this daemon turned Location Services on; after it, the switch in Settings
-// is the user's.
-static const char kServicesSet[] = "/private/var/idroid/location-services-set";
 
 // CoreLocation's private interface, looked up when used: a firmware that lacks any of it is
 // said in the log, not a crash.
@@ -40,10 +36,6 @@ static const char kServicesSet[] = "/private/var/idroid/location-services-set";
 - (void)appendSimulatedLocation:(CLLocation*)location;
 - (void)flush;
 - (void)startLocationSimulation;
-@end
-
-@interface CLLocationManager (IDroidPrivate)
-+ (void)setLocationServicesEnabled:(BOOL)enabled;
 @end
 
 static NSObject* g_simulation;
@@ -60,18 +52,10 @@ static const NSTimeInterval kMaxAge = 60;       // seconds
 
 static NSObject* simulation(void) {
   if (g_simulation) return g_simulation;
-  // A phone restored without Setup Assistant has Location Services off: turned on once, at
-  // the first fix; a user who turns them off later keeps them off.
-  if (access(kServicesSet, F_OK) != 0) {
-    if (![CLLocationManager respondsToSelector:@selector(setLocationServicesEnabled:)]) {
-      fprintf(stderr, "idroid-locationd: no +[CLLocationManager setLocationServicesEnabled:]\n");
-    } else if (![CLLocationManager locationServicesEnabled]) {
-      [CLLocationManager setLocationServicesEnabled:YES];
-      fprintf(stderr, "idroid-locationd: Location Services turned on\n");
-    }
-    int fd = open(kServicesSet, O_WRONLY | O_CREAT, 0644);
-    if (fd >= 0) close(fd);
-  }
+  // Location Services is the user's switch (Settings > Privacy): never turned here. Off, iOS's
+  // apps get no fix, simulated or not; said in the log once.
+  if (![CLLocationManager locationServicesEnabled])
+    fprintf(stderr, "idroid-locationd: Location Services is off in iOS Settings; apps get no location\n");
   Class cls = NSClassFromString(@"CLSimulationManager");
   SEL needed[] = {@selector(stopLocationSimulation), @selector(clearSimulatedLocations),
                   @selector(appendSimulatedLocation:), @selector(flush), @selector(startLocationSimulation)};

@@ -44,6 +44,8 @@ final class Location {
     private LocationListener listener;
     private long seq;  // grows across app processes too: the bridge skips a fix it has had
     private long lastNanos = Long.MIN_VALUE;  // elapsed realtime of the fix written last
+    private final java.util.List<String> providers = new java.util.ArrayList<>();  // the ones asked
+    private boolean disabled;  // Android's location is off: "no fix" said, fixes dropped until it is on
 
     Location(Context c) {
         File dir = new File(Kernel.home(c), "root/private/var/idroid");
@@ -74,13 +76,14 @@ final class Location {
         listener = new LocationListener() {
             @Override public void onLocationChanged(android.location.Location l) { write(l); }
             @Override public void onStatusChanged(String provider, int status, android.os.Bundle extras) { }
-            @Override public void onProviderEnabled(String provider) { }
-            @Override public void onProviderDisabled(String provider) { }
+            @Override public void onProviderEnabled(String provider) { availability(); }
+            @Override public void onProviderDisabled(String provider) { availability(); }
         };
         // The fused provider (Android 12) mixes GPS, Wi-Fi and the cell network; before it,
         // GPS outdoors and the network's indoors, the better of the two as they come.
         boolean any = false;
-        java.util.List<String> providers = new java.util.ArrayList<>();
+        providers.clear();
+        disabled = false;
         if (android.os.Build.VERSION.SDK_INT >= 31 && manager.hasProvider(LocationManager.FUSED_PROVIDER)) {
             providers.add(LocationManager.FUSED_PROVIDER);
         } else {
@@ -99,6 +102,30 @@ final class Location {
             }
         }
         if (!any) stop();
+        else availability();
+    }
+
+    /**
+     * Android's location switched off (Quick Settings) while this runs: iOS is told there is no
+     * fix, and fixes still queued are dropped; switched on again, the next fix goes as usual.
+     */
+    private synchronized void availability() {
+        if (listener == null || manager == null) return;
+        boolean on = false;
+        for (String p : providers) {
+            try {
+                on |= manager.isProviderEnabled(p);
+            } catch (RuntimeException e) {
+                // not known: not counted
+            }
+        }
+        if (!on && !disabled) {
+            disabled = true;
+            off();
+        } else if (on && disabled) {
+            disabled = false;
+            lastNanos = Long.MIN_VALUE;
+        }
     }
 
     /** Stops collecting and tells the bridge there is no fix any more. */
@@ -116,7 +143,7 @@ final class Location {
     }
 
     private synchronized void write(android.location.Location l) {
-        if (listener == null) return;  // a posted last-known fix after stop()
+        if (listener == null || disabled) return;  // after stop(), or with Android's location off
         // Providers and the last known fix can arrive out of order: an older fix never
         // replaces a newer one.
         long nanos = l.getElapsedRealtimeNanos();
