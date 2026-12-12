@@ -4,23 +4,25 @@ Date: Fri, 11 Dec 2026 13:10:39 +0000
 Subject: [PATCH] The counts' periodic write adds a line of what render passes
  cost since the last
 
-write_counts also writes "reims-vgpu: passes over <s> s: <n> passes, <n> restarts (<n>
-skipped), <n> in-pass barriers, <n> in-place reads, <n> shadow copies (<MiB>), <n> plane copies
-(<MiB>), <n> resolves, GPU <ms> ms", the difference of rt's metrics since the line before. Each
-restart stores and loads every attachment of its pass over the whole render area; "skipped" is
-metal2vulkan's fetch_restarts_skipped (its patch that restarts before a split framebuffer-fetch
-draw only after an ordinary draw). These lines gave the Adreno 750 measurements of that patch.
+The counts' periodic write (write_changed_counts, every minute) and write_counts (a reset, the
+process's exit, a host's ask) also write "reims-vgpu: passes over <s> s: <n> passes, <n>
+restarts (<n> skipped), <n> in-pass barriers, <n> in-place reads, <n> shadow copies (<MiB>),
+<n> plane copies (<MiB>), <n> resolves, GPU <ms> ms", the difference of rt's metrics since the
+line before ("passes" counts every encoder's, compute and blit ones too). Each restart stores
+and loads every attachment of its pass over the whole render area; "skipped" is metal2vulkan's
+fetch_restarts_skipped (its patch that restarts before a split framebuffer-fetch draw only after
+an ordinary draw). These lines gave the Adreno 750 measurements of that patch.
 
 Upstream-Status: Pending
 Signed-off-by: Its-Nevmo <48303251+Its-Nevmo@users.noreply.github.com>
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- crates/reims-vgpu-vulkan/src/answer.rs        |  1 +
- .../src/rt_platform/device.rs                 | 51 +++++++++++++++++++
- 2 files changed, 52 insertions(+)
+ crates/reims-vgpu-vulkan/src/answer.rs        |  2 +
+ .../src/rt_platform/device.rs                 | 54 +++++++++++++++++++
+ 2 files changed, 56 insertions(+)
 
 diff --git a/crates/reims-vgpu-vulkan/src/answer.rs b/crates/reims-vgpu-vulkan/src/answer.rs
-index bedce006e928deabdff22b3f6691574c50318a35..9800c58d176f47757661a1ad39fbf7acfaa89b0d 100644
+index bedce006e928deabdff22b3f6691574c50318a35..d7f6747a47ae3c60da95a993e32043f3c3289af8 100644
 --- a/crates/reims-vgpu-vulkan/src/answer.rs
 +++ b/crates/reims-vgpu-vulkan/src/answer.rs
 @@ -455,6 +455,7 @@ pub fn write_counts() {
@@ -31,11 +33,19 @@ index bedce006e928deabdff22b3f6691574c50318a35..9800c58d176f47757661a1ad39fbf7ac
      }
      write_counts_line();
  }
+@@ -472,6 +473,7 @@ pub const COUNTS_REWRITE: std::time::Duration = std::time::Duration::from_secs(6
+ /// [`COUNTS_REWRITE`].
+ pub fn write_changed_counts() {
+     crate::rt_platform::device::fold_metrics();
++    crate::rt_platform::device::write_pass_line();
+     write_counts_line();
+ }
+ 
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
-index e8527d4255754c04a9851f7b389232973e5dafde..fe6525a49957029a0f663aab052df90cd158e25c 100644
+index e8527d4255754c04a9851f7b389232973e5dafde..82a86526f622478c73629e5c0e67b4217eead85c 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
-@@ -1298,6 +1298,57 @@ pub(super) fn metrics() -> Option<rt::Metrics> {
+@@ -1298,6 +1298,60 @@ pub(super) fn metrics() -> Option<rt::Metrics> {
      (COUNTERS.lock().as_ref()).map(|(counters, ..)| counters.metrics())
  }
  
@@ -68,8 +78,11 @@ index e8527d4255754c04a9851f7b389232973e5dafde..fe6525a49957029a0f663aab052df90c
 +/// barriers, <n> in-place reads, <n> shadow copies (<MiB>), <n> plane copies (<MiB>), <n>
 +/// resolves, GPU <ms> ms`. Each restart (`rendering_interrupts`) stores and loads every attachment
 +/// of its pass over the whole render area; `fetch_restarts_skipped` are those metal2vulkan left
-+/// out before split framebuffer-fetch draws. A diagnostic: what the host's periodic ask for the
-+/// counts writes beside them.
++/// out before split framebuffer-fetch draws. `passes` is rt's [`rt::Metrics::passes`]: every
++/// encoder's, compute and blit ones too, not render passes alone. A diagnostic, written beside
++/// the counts by their periodic write (`write_changed_counts`, every minute) and by
++/// `write_counts` (a reset, the process's exit, a host's ask); the first call only takes the
++/// figures it compares the next with.
 +pub fn write_pass_line() {
 +    let Some(m) = metrics() else {
 +        return;
