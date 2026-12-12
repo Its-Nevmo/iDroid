@@ -783,6 +783,9 @@ public final class MainActivity extends Activity {
         else registerReceiver(ringerMode, ringer);
         if (macExternal != null) macExternal.start();
         if (Device.current(this).ios()) LocationLink.start(this);  // while iDroid is in front (where the permission is granted)
+        startLink.ringer(audio.getRingerMode() == android.media.AudioManager.RINGER_MODE_NORMAL);
+        // What iOS puts in On My iPhone > Send to Android, in Download/iOS.
+        if (Device.current(this).ios()) SendToAndroid.start(this);
     }
 
     /**
