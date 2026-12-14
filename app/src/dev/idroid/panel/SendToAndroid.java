@@ -125,8 +125,9 @@ final class SendToAndroid {
         // An Android app writing through IosFiles (a document it made, then opened to save into)
         // is not done until it closes the descriptor, whatever closes came before.
         if (IosFiles.writing(f)) return false;
-        // An empty file is a document made but not yet saved into (IosFiles.createDocument).
-        if (f.length() == 0) return false;
+        // A document made here but not yet saved into (IosFiles.createDocument) is empty, not
+        // finished; another empty file, closed, is sent like any.
+        if (f.length() == 0 && IosFiles.placeholder(f)) return false;
         if (closed.contains(f.getName())) return true;
         return f.lastModified() < watchedSince && System.currentTimeMillis() - f.lastModified() >= QUIET_MS;
     }

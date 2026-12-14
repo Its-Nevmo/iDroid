@@ -294,34 +294,64 @@ public final class IosFiles extends DocumentsProvider {
             return ParcelFileDescriptor.open(f, access);
         // Written: iOS is told when the writer closes it, so a Files window that shows the
         // folder in Android redraws too. Until then the file is being written (writing()).
-        String key = f.getAbsolutePath();
-        synchronized (WRITERS) {
-            WRITERS.merge(key, 1, Integer::sum);
+        String key = identity(f);
+        if (key != null) {
+            synchronized (WRITERS) {
+                WRITERS.merge(key, 1, Integer::sum);
+            }
         }
         try {
             return ParcelFileDescriptor.open(f, access, new android.os.Handler(android.os.Looper.getMainLooper()),
                     e -> {
-                        synchronized (WRITERS) {
-                            WRITERS.computeIfPresent(key, (k, n) -> n > 1 ? n - 1 : null);
+                        if (key != null) {
+                            synchronized (WRITERS) {
+                                if (WRITERS.computeIfPresent(key, (k, n) -> n > 1 ? n - 1 : null) == null)
+                                    PLACEHOLDERS.remove(key);  // saved into: no longer only made
+                            }
                         }
                         shared(f);
                         changed(parent(id));
                     });
         } catch (IOException e) {
-            synchronized (WRITERS) {
-                WRITERS.computeIfPresent(key, (k, n) -> n > 1 ? n - 1 : null);
+            if (key != null) {
+                synchronized (WRITERS) {
+                    WRITERS.computeIfPresent(key, (k, n) -> n > 1 ? n - 1 : null);
+                }
             }
             throw new FileNotFoundException(id + ": " + e.getMessage());
         }
     }
 
-    /** Files an Android app has open for writing through this provider: path -> how many. */
+    /**
+     * Files an Android app has open for writing through this provider, by identity (device and
+     * inode, which a rename keeps): how many descriptors.
+     */
     private static final java.util.Map<String, Integer> WRITERS = new java.util.HashMap<>();
+    /** Files createDocument made that no writer has closed yet: empty, but not a finished save. */
+    private static final java.util.Set<String> PLACEHOLDERS = new java.util.HashSet<>();
+
+    private static String identity(File f) {
+        try {
+            android.system.StructStat st = android.system.Os.stat(f.getPath());
+            return st.st_dev + ":" + st.st_ino;
+        } catch (android.system.ErrnoException e) {
+            return null;
+        }
+    }
 
     /** Whether an Android app has f open for writing through this provider (SendToAndroid waits). */
     static boolean writing(File f) {
+        String key = identity(f);
         synchronized (WRITERS) {
-            return WRITERS.containsKey(f.getAbsolutePath());
+            return key != null && WRITERS.containsKey(key);
+        }
+    }
+
+    /** Whether f is a document made here and not yet saved into (SendToAndroid waits). */
+    static boolean placeholder(File f) {
+        String key = identity(f);
+        synchronized (WRITERS) {
+            return key != null && PLACEHOLDERS.contains(key);
         }
     }
 
@@ -349,6 +379,12 @@ public final class IosFiles extends DocumentsProvider {
         try {
             boolean made = Document.MIME_TYPE_DIR.equals(mimeType) ? f.mkdir() : f.createNewFile();
             if (!made) throw new IOException("not made");
+            String key = f.isFile() ? identity(f) : null;
+            if (key != null) {
+                synchronized (WRITERS) {
+                    PLACEHOLDERS.add(key);
+                }
+            }
         } catch (IOException e) {
             throw new FileNotFoundException("cannot make " + id + ": " + e.getMessage());
         }
