@@ -129,14 +129,7 @@ public final class IosFiles extends DocumentsProvider {
 
     /** base/rel, if it stays inside base through links; throws otherwise. */
     private static File inside(File base, String rel, String id) throws FileNotFoundException {
-        File f = rel.isEmpty() ? base : new File(base, rel);
-        try {
-            String b = base.getCanonicalPath(), p = f.getCanonicalPath();
-            if (!p.equals(b) && !p.startsWith(b + File.separator)) throw new FileNotFoundException(id + " leaves its root");
-        } catch (IOException e) {
-            throw new FileNotFoundException(id + ": " + e.getMessage());
-        }
-        return f;
+        return IosFileTree.inside(base, rel, id);
     }
 
     /**
@@ -215,19 +208,8 @@ public final class IosFiles extends DocumentsProvider {
         int colon = parentId.indexOf(':');
         File base = colon < 0 ? null : base(parentId.substring(0, colon));
         if (base == null) throw new FileNotFoundException("no root for " + parentId);
-        File[] children = inside(base, parentId.substring(colon + 1), parentId).listFiles();
-        if (children != null) {
-            for (File f : children) {
-                // Dot files are iOS's bookkeeping (.Trashes, the container manager's metadata).
-                if (f.getName().startsWith(".")) continue;
-                String childId = id(parentId, f.getName());
-                try {
-                    inside(base, childId.substring(colon + 1), childId);  // a link that leaves the root is not shown
-                } catch (FileNotFoundException e) {
-                    continue;
-                }
-                addDocument(c, childId, f);
-            }
+        for (File f : IosFileTree.listChildren(base, parentId.substring(colon + 1), parentId)) {
+            addDocument(c, id(parentId, f.getName()), f);
         }
         c.setNotificationUri(getContext().getContentResolver(),
                 DocumentsContract.buildChildDocumentsUri(AUTHORITY, parentId));
@@ -261,7 +243,7 @@ public final class IosFiles extends DocumentsProvider {
         if (f.isDirectory()) return Document.MIME_TYPE_DIR;
         String name = f.getName();
         int dot = name.lastIndexOf('.');
-        if (dot >= 0) {
+        if (dot > 0) {
             String m = MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substring(dot + 1).toLowerCase(Locale.ROOT));
             if (m != null) return m;
         }
@@ -414,21 +396,7 @@ public final class IosFiles extends DocumentsProvider {
 
     /** f and, for a folder, everything in it; a link is removed, never followed. */
     private static boolean delete(File f) {
-        if (f.isDirectory() && !isLink(f)) {
-            File[] all = f.listFiles();
-            if (all != null) for (File c : all) delete(c);
-        }
-        return f.delete();
-    }
-
-    private static boolean isLink(File f) {
-        try {
-            File p = f.getParentFile();
-            File here = p == null ? f : new File(p.getCanonicalFile(), f.getName());
-            return !here.getCanonicalPath().equals(here.getAbsolutePath());
-        } catch (IOException e) {
-            return true;
-        }
+        return IosFileTree.delete(f);
     }
 
     /** Readable and writable by everyone, as iOS's own files there: the umask makes it this user's alone. */
