@@ -4,6 +4,7 @@ package dev.idroid.panel;
 import android.app.Dialog;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
 import android.graphics.Canvas;
 import android.graphics.Paint;
@@ -24,20 +25,48 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
-/** Guest actions shared by a settings entry and any future panel menu. */
+/** Guest actions shared by the settings entry and the optional panel button. */
 final class GuestQuickActions {
     static final String ACTION = "dev.idroid.panel.GUEST_QUICK_ACTIONS";
     private final MainActivity activity;
+    private final PanelView panel;
     private final Ui ui;
+    private final SharedPreferences prefs;
+    private final SharedPreferences.OnSharedPreferenceChangeListener changed = (p, key) -> {
+        if (QuickButton.ENABLED.equals(key)) updateButton();
+    };
+    private QuickButton floating;
+    private boolean active;
     private Dialog dialog;
     private boolean restarting;
 
-    GuestQuickActions(MainActivity activity) {
+    GuestQuickActions(MainActivity activity, PanelView panel) {
+        this.panel = panel;
         this.activity = activity;
         ui = new Ui(activity);
+        prefs = activity.getSharedPreferences("panel", Context.MODE_PRIVATE);
     }
 
-    void close() {
+    void setActive(boolean active) {
+        this.active = active;
+        if (active) prefs.registerOnSharedPreferenceChangeListener(changed);
+        else {
+            prefs.unregisterOnSharedPreferenceChangeListener(changed);
+            close();
+        }
+        updateButton();
+    }
+
+    private void updateButton() {
+        boolean show = active && !restarting && dialog == null && prefs.getBoolean(QuickButton.ENABLED, false);
+        if (show && floating == null) {
+            floating = new QuickButton(activity, prefs, background(24, 0xbc586273, 0xcc19212d), this::show, panel::home);
+            floating.attach(activity.findViewById(android.R.id.content));
+        }
+        if (floating != null) floating.setVisibility(show ? View.VISIBLE : View.GONE);
+    }
+
+    private void close() {
         if (dialog != null) dialog.dismiss();
         dialog = null;
     }
@@ -87,6 +116,15 @@ final class GuestQuickActions {
         if (!Installer.quickAction(activity, (byte)command)) unavailable();
     }
 
+    private void mediaOutput() {
+        try {
+            if (android.media.MediaRouter2.getInstance(activity).showSystemOutputSwitcher()) return;
+        } catch (SecurityException denied) {
+            // The system may restrict the picker.
+        }
+        unavailable();
+    }
+
     private String network() {
         ConnectivityManager cm = activity.getSystemService(ConnectivityManager.class);
         NetworkCapabilities n = cm.getNetworkCapabilities(cm.getActiveNetwork());
@@ -108,7 +146,9 @@ final class GuestQuickActions {
         box.setPadding(dp(12), dp(12), dp(12), dp(12));
         TextView net = new TextView(activity);
         net.setGravity(Gravity.CENTER);
+        net.setTextSize(13);
         net.setTextColor(ui.textPrimary);
+        net.setPadding(0, dp(2), 0, dp(8));
         box.addView(net);
         Runnable refresh = new Runnable() {
             public void run() {
@@ -117,7 +157,16 @@ final class GuestQuickActions {
             }
         };
         refresh.run();
-        dialog.setOnDismissListener(d -> net.removeCallbacks(refresh));
+        dialog.setOnDismissListener(d -> {
+            net.removeCallbacks(refresh);
+            if (d == dialog) dialog = null;
+            updateButton();
+        });
+        LinearLayout navigation = row(box);
+        button(navigation, R.drawable.ic_tray_back, R.string.nav_back, () -> {
+            if (panel.backStart(0, panel.getHeight() / 2f)) panel.backEnd(true);
+        });
+        button(navigation, R.drawable.ic_tray_switcher, R.string.nav_switcher, panel::appSwitcher);
         LinearLayout top = row(box);
         button(top, R.drawable.nav_assist, R.string.nav_enable_assist, () -> guest('E'));
         ImageButton control = button(top, R.drawable.nav_control, R.string.nav_control, () -> guest('C'));
@@ -126,16 +175,21 @@ final class GuestQuickActions {
         LinearLayout middle = row(box);
         button(middle, R.drawable.nav_wifi, R.string.nav_wifi, () -> guest('W'));
         button(middle, R.drawable.nav_location, R.string.nav_location, () -> guest('L'));
+        if (Build.VERSION.SDK_INT >= 34)
+            button(row(box), R.drawable.nav_output, R.string.nav_output, this::mediaOutput);
         LinearLayout bottom = row(box);
         button(bottom, R.drawable.nav_switch, R.string.nav_switch,
                 () -> activity.startActivity(new Intent(activity, SettingsActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)));
         bottom.addView(new HoldPower(), cell());
-        dialog.setContentView(box);
+        android.widget.ScrollView scroll = new android.widget.ScrollView(activity);
+        scroll.addView(box);
+        dialog.setContentView(scroll);
         Window w = dialog.getWindow();
-        w.setBackgroundDrawable(ui.sheet(dp(24)));
+        w.setBackgroundDrawable(ui.sheet(dp(28)));
         if (Build.VERSION.SDK_INT >= 31) w.setBackgroundBlurRadius(dp(20));
         w.setLayout(dp(206), android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
         dialog.show();
+        updateButton();
     }
 
     private void restart() {
@@ -171,10 +225,10 @@ final class GuestQuickActions {
             setImageResource(R.drawable.nav_restart);
             setColorFilter(0xffff827c);
             // Keyboard and accessibility users confirm in a dialog instead of holding the screen.
-            setOnClickListener(v -> new android.app.AlertDialog.Builder(activity)
+            setOnClickListener(v -> Dialogs.danger(Dialogs.builder(activity)
                     .setMessage(R.string.nav_confirm_restart)
                     .setNegativeButton(android.R.string.cancel, null)
-                    .setPositiveButton(android.R.string.ok, (d, which) -> restart()).show());
+                    .setPositiveButton(android.R.string.ok, (d, which) -> restart()).show()));
         }
 
         private void cancel() {

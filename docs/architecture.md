@@ -14,11 +14,20 @@ app and links are structured, and where everything lives in the repository.
 - **Each iOS process is a Linux process**, created by `fork`. The kernel state shared across
   processes (ports, messages, the process table, IOSurfaces, memory entries) lives in a
   single shared memory arena.
+- **Mach fileports** keep the original open file description, including its access
+  mode and offset. Regular files stay queued as `SCM_RIGHTS` until the last send
+  right goes away. Each `fileport_makefd` peeks a new descriptor. Discarding the
+  message leaves the guest's POSIX record locks intact. The first eight queues
+  are inherited across forks. Additional queues and other descriptors such as
+  sockets use `pidfd_getfd` where available, or a Unix socket relay on older hosts.
+  When another task drops the last right, the owner's IPC watcher releases its
+  private descriptor even if the owner never uses a kqueue.
 - **One-time shared cache preparation (`fwprep cache`).** Ahead of boots, the dyld shared
   cache is rebased at slide 0 with thread-pointer reads rewritten. `arm64e` code runs with
-  pointer-authentication keys switched off (requires Linux 5.13+ on CPUs with PAuth; Linux
-  5.10 suffices on CPUs without PAuth), so signed pointers behave as plain pointers. Where a
-  processor lacks Armv8.3 features (RCpc, JSCVT, PAuth), authenticated branches and loads
+  pointer-authentication keys switched off, so signed pointers behave as plain pointers.
+  CPUs with PAuth need Linux 5.13+ or a kernel with PAC key control backported, such as
+  Android 5.10 GKI. The minimum without PAuth is Linux 4.19. Where a processor lacks
+  Armv8.3 features (RCpc, JSCVT, PAuth), authenticated branches and loads
   are rewritten to plain forms (and `LDAPR` to `LDAR` when RCpc is absent); remaining
   unsupported instructions trap and are handled in software by `ikernel` (`isa_compat.cpp`,
   experimental).
@@ -37,7 +46,7 @@ app and links are structured, and where everything lives in the repository.
 
 ## Firmware preparation (`tools/fwprep`)
 
-`tools/fwprep` (Go, with cgo for LZFSE) is the single implementation of every firmware
+`tools/fwprep` (Go, with cgo for LZFSE and zlib) is the single implementation of every firmware
 preparation step, compiled both as `libfwprep.so` for the Android app and as a host binary
 (`build/host/fwprep`) for computer-side scripts:
 
@@ -48,10 +57,20 @@ preparation step, compiled both as `libfwprep.so` for the Android app and as a h
    phone).
 2. **Unpacking (`fwprep install`).** Reads the APFS images directly out of the AEA archives
    (using the key from the URL Apple embeds in them) and unpacks the System volume and OS
-   cryptex into the root directory.
-3. **Shared cache (`fwprep cache`).** Rebases at slide 0, rewrites thread-pointer accesses
-   and ISA compatibility instructions (`-ldar`, `-nopauth`), and applies `codePatches`
-   defined in `tools/fwprep/cache.go`.
+   cryptex into the root directory. The AEA reader passes authenticated plaintext buffers
+   directly to its cache. It recycles an evicted buffer only after the last reader has
+   finished copying from it. The APFS reader keeps parsed nodes with their validated
+   blocks and inflates complete zlib chunks directly into the worker's output buffer.
+   One walker creates parent directories. Workers create
+   empty directories and unpack files, writing each inode once before linking or copying
+   its other names. The install skips the dyld symbols, atlas and maps that cache
+   preparation would delete. The standalone `fwprep extract` keeps them.
+3. **Shared cache (`fwprep cache`).** During installation, each worker rebases a subcache
+   at slide 0 and rewrites thread-pointer accesses and ISA compatibility instructions
+   (`-ldar`, `-nopauth`, `-nolse2`) as soon as it finishes writing that file. This avoids reading
+   several GB back from storage. The cache step then uses the main file's UUID to select
+   and apply the patches defined in `tools/fwprep/cache.go`. The standalone `fwprep cache`
+   still does all of this on an extracted directory.
 4. **IOKit registry (`fwprep registry`).** Compiles the device tree into
    `System/Library/Caches/idroid/registry.bin`. The app refreshes older registries at boot.
    For local IPSW installs without a retained tree, fwprep updates the battery and motion
@@ -64,6 +83,9 @@ preparation step, compiled both as `libfwprep.so` for the Android app and as a h
    files themselves live in the root directory).
 6. **Launchd jobs (`fwprep job`).** Registers iDroid's own guest daemons into the firmware's
    `launchd` job cache (`/System/Library/xpc/launchd.plist`).
+
+`fwprep install` reports each completed step's elapsed time on stderr. These timings appear
+in the CI install log and in the app's `fwprep.log`. Download and first boot are separate.
 
 ### A second device: Apple Watch (experimental)
 
@@ -152,11 +174,18 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
 `app/` (package `dev.idroid.panel`, plain Java + JNI, built without Gradle via
 `scripts/build-apk.sh`):
 
-- **Display & input (`PanelView.java`, `DisplayLink.java`, `PanelLink.java`).** Shows the
+- **Display & input (`PanelView.java`, `DisplayLink.java`, `PanelLink.java`, `OrientationLockSync.java`).** Shows the
   panel full-screen under Android's hidden system bars and around camera cutouts (sized as
   large as fits when aspect ratios differ). There are no on-screen hardware buttons:
   Android's volume keys map to iOS's volume keys, Android's ringer mode is the position of
-  iOS's ring/silent switch (silent or vibrate is silent), and with no lock screen the side
+  iOS's ring/silent switch (silent or vibrate is silent), Android's auto-rotate lock and
+  iOS's Control Center orientation lock stay synchronized through `idroid-installd`
+  (`/dev/idroid-orientation-lock` and `AXSpringBoardServer`, updating only the app window's
+  orientation without `WRITE_SETTINGS`; iPadOS locks the way SpringBoard faces, so a
+  tablet's lock is lifted first and set once SpringBoard faces the panel's way, after iOS
+  confirmed the lift and, when it is not upright, the panel has re-sent its orientation (again
+  if it went while the lock held), and iPadOS's own lock is put back
+  so after a respring and for an app process that finds iOS running), and with no lock screen the side
   button does not lock (tapping wakes the panel if iOS turns it off). Edge swipes forward
   directly to iOS (Home, Control Center); Android briefly overlays system bars when a swipe
   starts at an edge.
@@ -168,6 +197,10 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
   edge is the one the panel saw the touch come down at before Android took it. The whole
   right edge is Android's for this, so an iOS app's own swipe from that edge (Safari's
   forward) does not reach it.
+  macOS uses native touchscreen input by default, including app-supported multi-finger
+  gestures. **Settings → macOS touch input** can switch to **Trackpad** without rebooting.
+  When macOS is shown on an external display, the device running the app acts as a trackpad
+  regardless of this setting.
 - **Motion sensors (`MotionSensors.java`).** Android's accelerometer, gyroscope and
   magnetometer, each turned on while iOS wants it (CMMotionManager's updates, through the
   sensors' HID services in `backboardd`) at the rate it asks for; samples go over the panel
@@ -178,6 +211,13 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
   held (from gravity, sent when it changes), from which `locationd` tells `backboardd` how
   to turn the screen. `locationd` is enabled again for this (on a phone only: a watch's
   registry has no motion services).
+- **Location (`LocationLink.java`).** While iDroid is in front on an iPhone or iPad, Android's
+  fused (or GPS and network) provider's fixes go over the battery link, each with the time
+  Android made it. `ikernel` keeps the latest in the shared arena and serves it as
+  `net.idroid.location` only to a program signed with `dev.idroid.location.read`:
+  `idroid-location` (`guest/location`), which hands it to `locationd` as its simulated
+  location (CoreLocation's `CLSimulationManager`) and switches Location Services on once per
+  root. Apps then ask `locationd`, which answers as the user allowed each of them.
 - **Audio (`AudioLink.java`).** Plays speaker audio from the audio link through an Android
   `AudioTrack` while the app is on screen. iOS controls its own volume with the volume keys,
   and Android's media volume scales on top.
@@ -215,11 +255,23 @@ If the active source is absent (for example on a stacked 464XLAT link), the kern
 queries Linux for that address and its route. A directly connected default route
 identifies the link itself and has no IPv4 gateway.
 
+In a shared log archive, `device.txt` reports the saved IPv4 default route as
+`direct`, `via gateway` or `none` without including addresses. An empty snapshot
+has no IPv4 records. Check the timestamp of `network-v4` in the file listing.
+The snapshot can outlive the panel and does not establish Internet reachability.
+
 Guest networking (`kernel/bsd_net.cpp`, `guest/dns/idroid-dns.c`) uses Android sockets and
 the app's network access:
 
 - Outbound access is enabled by default for every guest app and background service,
   including daemons started before an app is opened.
+- An NECP descriptor is readable while any client has an unread path result.
+  The process's epoll thread watches the panel's atomic replacement of `network-v4`
+  through inotify and checks the effective IPv4 route again, even while clients are
+  waiting. Its timer thread also checks every three seconds while clients exist,
+  as the file can outlive the panel. A change of the route (its availability or
+  the source address it selects) makes all their results unread again. Duplicates surviving a fork share the client and
+  flow tables with the parent, along with the descriptor's readiness.
 - The optional `idroid-dns` daemon uses Android's resolver for IPv4 lookups. It answers
   `Network.framework` on `com.apple.dnssd.service`. For libc's `getaddrinfo`, it answers
   `mDNSResponder` on the guest's private UDP port `127.0.0.1:53`. It starts at boot so a
@@ -245,6 +297,17 @@ the app's network access:
   return `ENETUNREACH` because QUIC path migration requires NECP flow registrations not yet
   implemented in `ikernel`.
 
+In launcher Settings for an iPhone or iPad, **Network diagnostics** first shows
+Android's validation and VPN state. Only **Run check** asks the running guest's
+`idroid-installd` to check IPv4 on `en0`, resolve `example.com.` with libc and
+send a single HTTPS HEAD to `https://example.com/` even if libc returns no address.
+URLSession can resolve independently. A lookup taking ten seconds or more still
+ends the check before HTTPS. The session uses no cookies,
+credentials or cache and declines redirects. The site can see the public source IP.
+The guest writes one status byte per stage to a fresh private file beside the
+root through `/dev/idroid-network-report`. The report contains no addresses.
+An absent helper or a missing report leaves the guest status unknown.
+
 To check DNS on a booted test system, build `tests/guest/dnslookup.c` with
 `scripts/build-guest.sh`. Stage `build/guest/dnslookup` under `/usr/local/bin` and use
 a one-boot launchd job like the one in `scripts/test-audio.sh`, with arguments
@@ -255,12 +318,18 @@ and malformed names. A standalone guest does not run the system daemons.
 
 ## Host links (panel & audio)
 
-- **Panel link (`kernel/hostlink.h`).** A TCP socket on `127.0.0.1:27042` served by the
-  guest process owning the framebuffer (`backboardd`). Frames (when the picture changes, at
-  most 30 FPS on the CPU path), panel power state and the motion sensors' rates go out;
-  touches, button events and sensor samples come in. Serves multiple clients simultaneously
-  (both the Android app and `tools/panel.py`).
-- **Audio link.** A second TCP socket on `127.0.0.1:27043`. The driver in iOS's audio server
+- **Panel link (`kernel/hostlink.h`).** Served by the guest process owning the framebuffer
+  (`backboardd`). The app's system serves it on a Unix socket in the app's private
+  directory (`--panel-socket`, `files/panel.sock` for the phone), which only the app's own
+  processes can reach, and checks each client's user (`SO_PEERCRED`). A system booted from
+  the shell serves it on `127.0.0.1:27042` (`--panel-port`) for `tools/panel.py`; the app
+  passes `--panel-port 0`, as a TCP port on the loopback interface is open to every program
+  on the phone (#1521) and may be taken by another (#114). Frames (when the picture
+  changes, at most 30 FPS on the CPU path), panel power state and the motion sensors' rates
+  go out; touches, button events and sensor samples come in. Serves multiple clients
+  simultaneously.
+- **Audio link.** A second socket: `--audio-socket` (`files/audio.sock`), or TCP on the
+  port after the panel's (`127.0.0.1:27043`). The driver in iOS's audio server
   (`guest/audio/idroid_audio.c`: an `AudioServerPlugIn` exposing an output device named
   `Speaker`, matching the firmware's built-in speaker routing) writes each mixed cycle to
   `/dev/idroid-audio` (a synthetic device exposed by `ikernel`), which streams 16-bit stereo
@@ -276,6 +345,7 @@ and malformed names. A standalone guest does not run the system daemons.
 | `kernel/loader.cpp`, `commpage.cpp` | shared cache, `dyld`, executable, initial stack, commpages |
 | `kernel/trap.cpp`, `bsd*.cpp`, `mach.cpp` | trap dispatch; BSD calls, `sysctl`, `proc_info`; Mach traps |
 | `kernel/ipc.cpp`, `mig.cpp` | ports, rights, messages, port sets, timers; MIG routines of kernel objects |
+| `kernel/fileport.cpp`, `pidfd.h` | file descriptor transfer through Mach ports and Android pidfd availability |
 | `kernel/threads.cpp`, `kevent.cpp` | pthreads, the workqueue, semaphores; `kqueue`, `kevent`, workloops |
 | `kernel/proc.cpp`, `shm.cpp`, `vm.cpp`, `memobj.cpp` | processes; the shared arena and its locks; the guest address space; memory entries |
 | `kernel/iokit.cpp`, `iosurface.cpp`, `hostlink.cpp` | IOKit registry and user clients (framebuffer, HID, keybag); IOSurface; the panel link and the audio link |
@@ -287,6 +357,9 @@ and malformed names. A standalone guest does not run the system daemons.
 | `guest/audio/` | speaker and actuator driver loaded by iOS's audio server (built with the iOS SDK, `arm64e`) |
 | `guest/dns/` | IPv4 DNS bridge (`idroid-dns`) for libc and `Network.framework` (`scripts/build-dns.sh`) |
 | `guest/installer/` | IPA installer daemon inside iOS (`scripts/build-installer.sh`) |
+| `guest/camera/` | Camera2 capture provider for the D27 guest (`scripts/build-camera.sh`) |
+| `guest/clipboard/` | on-demand plain-text clipboard helper between Android and iOS |
+| `guest/location/` | location daemon: the host's fixes to `locationd` as a simulated location (`scripts/build-location.sh`) |
 | `gpu/` | hardware rendering: `gpu-host`, patches to `reims-vgpu` and `metal2vulkan`, Metal bundle compat stubs, device records, tests & perf scripts ([gpu/README.md](../gpu/README.md)) |
 | `app/` | the Android app (`dev.idroid.panel`, plain Java + JNI) |
 | `scripts/` | build, run, boot, demo, test, and symbolication scripts; `device.sh` defines `IDROID_TARGET` (`shell`, `app` or `local`) |

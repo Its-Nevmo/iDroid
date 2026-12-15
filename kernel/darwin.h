@@ -31,7 +31,7 @@ enum : int {
   O_NOCTTY_ = 0x20000, O_DIRECTORY_ = 0x100000, O_SYMLINK_ = 0x200000, O_DSYNC_ = 0x400000,
   O_CLOEXEC_ = 0x1000000, O_CLOFORK_ = 0x8000000, O_NOFOLLOW_ANY_ = 0x20000000,
 };
-int open_flags_to_linux(int darwin_flags);
+int open_flags_to_linux(int darwin_flags, const char* host_path = nullptr);
 
 // mmap(2).
 enum : int {
@@ -40,6 +40,7 @@ enum : int {
 };
 
 inline constexpr int AT_FDCWD_ = -2;
+inline constexpr int AT_EACCESS_ = 0x10;
 inline constexpr int AT_SYMLINK_NOFOLLOW_ = 0x20;
 inline constexpr int AT_REMOVEDIR_ = 0x80;
 
@@ -86,6 +87,12 @@ void apply_guest_mode(struct ::stat& st, const char* host_path, int fd, bool fol
 // Returns 0 or a Darwin errno when the owner could not be recorded (a symbolic link's
 // cannot: Linux gives a link no user xattrs, and answers EPERM).
 int set_owner(const char* host_path, int fd, uint32_t uid, uint32_t gid, bool follow = true, bool is_new = false);
+// Whether mobile may not remove, rename or replace the entry at host_path, which is in an
+// installed app's directory: EACCES_ where the guest's owner and mode of its parent forbid it,
+// else 0 (also outside those directories, and, with `existing`, where there is no such entry).
+int app_bundle_denies(const char* host_path, uint32_t euid, uint32_t egid, bool existing);
+// The same for both ends of a rename, 0 where the source is missing (the rename says so).
+int app_bundle_denies_rename(const char* from, const char* to, uint32_t euid, uint32_t egid);
 // BSD file flags (chflags/fchflags, e.g. UF_DATAVAULT), persisted in user.idroid.flags.
 int set_guest_flags(const char* host_path, int fd, uint32_t flags, bool follow = true);
 uint32_t get_guest_flags(const char* host_path, int fd, bool follow = true);

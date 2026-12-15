@@ -16,6 +16,7 @@
 #include <new>
 #include <ctime>
 
+#include "commpage.h"
 #include "log.h"
 
 namespace idroid::shm {
@@ -26,16 +27,24 @@ namespace {
 // (large blocks are kept on their own free list by exact page count).
 constexpr uint64_t kArenaSize = 8ull << 30;  // virtual; pages are allocated on touch
 constexpr int kClasses = 16;                 // 32 << 0 .. 32 << 15 (1 MiB)
+// Low bit of Block::size on a queued large block marks that MADV_REMOVE already
+// punched its pages past the first 4 KiB header page back to zero holes.
+constexpr uint64_t kPunchedBit = 1;
 
 struct Block {  // header in front of every allocation
   uint64_t size;  // class size or page-run size
   Block* next;    // free list link
 };
 
+struct alignas(64) SizeClass {
+  Lock lock;
+  Block* head;
+};
+
 struct Header {
   Lock lock;
   uint64_t bump;  // offset of the first unused byte
-  Block* free_class[kClasses];
+  SizeClass classes[kClasses];
   Block* free_large;
 };
 
@@ -63,11 +72,7 @@ inline uint64_t ticks() {
   asm volatile("mrs %0, cntvct_el0" : "=r"(t));
   return t;
 }
-inline uint64_t tick_rate() {
-  uint64_t f;
-  asm volatile("mrs %0, cntfrq_el0" : "=r"(f));
-  return f;
-}
+inline uint64_t tick_rate() { return commpage::host_frequency(); }
 
 // Does thread `tid` (of any process) still run? /proc/<tid>/stat: "pid (comm) state ...";
 // a zombie (a main thread that ended, a process nobody has reaped yet) holds nothing.
@@ -171,45 +176,97 @@ void init() {
   g_hdr->bump = (sizeof(Header) + 63) & ~63ull;
 }
 
-void* alloc(size_t n) {
+namespace {
+
+void* alloc_impl(size_t n, bool zero_fill) {
+  if (n > SIZE_MAX - sizeof(Block) - 4096) fatal("shared arena allocation overflow");
   int c = class_of(n + sizeof(Block));
-  Block* b;
-  bool fresh = false;  // fresh arena memory is already zero (memfd pages)
-  {
-    Hold h(g_hdr->lock);
-    if (c >= 0) {
-      uint64_t size = 32ull << c;
-      if ((b = g_hdr->free_class[c])) {
-        g_hdr->free_class[c] = b->next;
-      } else {
-        fresh = true;
-        if (g_hdr->bump + size > kArenaSize) fatal("shared arena exhausted");
-        b = reinterpret_cast<Block*>(g_base + g_hdr->bump);
-        g_hdr->bump += size;
+  Block* b = nullptr;
+  bool fresh = false;    // fresh arena memory is already zero (memfd pages)
+  bool punched = false;  // MADV_REMOVE already cleared pages >= 4096 of a reused large block
+  if (c >= 0) {
+    uint64_t size = 32ull << c;
+    {
+      Hold h(g_hdr->classes[c].lock);
+      if ((b = g_hdr->classes[c].head)) {
+        g_hdr->classes[c].head = b->next;
       }
-      b->size = size;
-    } else {
-      uint64_t size = (n + sizeof(Block) + 4095) & ~4095ull;
-      Block** prev = &g_hdr->free_large;
-      for (b = g_hdr->free_large; b; prev = &b->next, b = b->next)
-        if (b->size == size) { *prev = b->next; break; }
-      if (!b) {
-        fresh = true;
-        g_hdr->bump = (g_hdr->bump + 4095) & ~4095ull;
-        if (g_hdr->bump + size > kArenaSize) fatal("shared arena exhausted");
-        b = reinterpret_cast<Block*>(g_base + g_hdr->bump);
-        g_hdr->bump += size;
-      }
-      b->size = size;
     }
+    if (!b) {
+      const int batch = (size <= 1024) ? 4 : 1;
+      Hold h(g_hdr->lock);
+      uint64_t total = size * static_cast<uint64_t>(batch);
+      if (g_hdr->bump + total > kArenaSize) total = size;
+      if (g_hdr->bump + total <= kArenaSize) {
+        uint64_t off = g_hdr->bump;
+        g_hdr->bump += total;
+        b = reinterpret_cast<Block*>(g_base + off);
+        b->size = size;
+        fresh = true;
+        Block* extra_head = nullptr;
+        Block* extra_tail = nullptr;
+        for (uint64_t cur = off + size; cur < off + total; cur += size) {
+          Block* e = reinterpret_cast<Block*>(g_base + cur);
+          e->size = size;
+          e->next = extra_head;
+          if (!extra_tail) extra_tail = e;
+          extra_head = e;
+        }
+        if (extra_head) {
+          // Publish spares before dropping g_hdr->lock so a concurrent refiller seeing
+          // bump exhausted is guaranteed to find any spares already on the class list.
+          Hold ch(g_hdr->classes[c].lock);
+          extra_tail->next = g_hdr->classes[c].head;
+          g_hdr->classes[c].head = extra_head;
+        }
+      } else {
+        Hold ch(g_hdr->classes[c].lock);
+        if ((b = g_hdr->classes[c].head)) {
+          g_hdr->classes[c].head = b->next;
+        }
+      }
+      if (!b) fatal("shared arena exhausted");
+    }
+    b->size = size;
+  } else {
+    Hold h(g_hdr->lock);
+    uint64_t size = (n + sizeof(Block) + 4095) & ~4095ull;
+    Block** prev = &g_hdr->free_large;
+    for (b = g_hdr->free_large; b; prev = &b->next, b = b->next) {
+      if ((b->size & ~kPunchedBit) == size) {
+        *prev = b->next;
+        punched = (b->size & kPunchedBit) != 0;
+        break;
+      }
+    }
+    if (!b) {
+      fresh = true;
+      g_hdr->bump = (g_hdr->bump + 4095) & ~4095ull;
+      if (g_hdr->bump + size > kArenaSize) fatal("shared arena exhausted");
+      b = reinterpret_cast<Block*>(g_base + g_hdr->bump);
+      g_hdr->bump += size;
+    }
+    b->size = size;
   }
   // The block is the caller's alone by now: cleared without the arena's lock, which every
   // message of every process takes.
   b->next = nullptr;
   void* r = b + 1;
-  if (!fresh) memset(r, 0, b->size - sizeof(Block));
+  if (zero_fill && !fresh && n > 0) {
+    if (punched) {
+      constexpr size_t kHeadZero = 4096 - sizeof(Block);
+      memset(r, 0, n < kHeadZero ? n : kHeadZero);
+    } else {
+      memset(r, 0, n);
+    }
+  }
   return r;
 }
+
+}  // namespace
+
+void* alloc(size_t n) { return alloc_impl(n, true); }
+void* alloc_raw(size_t n) { return alloc_impl(n, false); }
 
 void zero(void* p, size_t len) {
   uintptr_t a = reinterpret_cast<uintptr_t>(p), e = a + len;
@@ -227,13 +284,18 @@ void free(void* p) {
   int c = class_of(b->size);
   const bool small = c >= 0 && (32ull << c) == b->size;
   // Give a large block's pages back to the memfd (before the lock: it is still the
-  // caller's alone); the block stays reusable.
-  if (!small) madvise(reinterpret_cast<uint8_t*>(b) + 4096, b->size > 4096 ? b->size - 4096 : 0, MADV_REMOVE);
-  Hold h(g_hdr->lock);
+  // caller's alone); the block stays reusable without re-faulting zeroed pages.
+  bool punched = false;
+  if (!small && b->size > 4096) {
+    punched = madvise(reinterpret_cast<uint8_t*>(b) + 4096, b->size - 4096, MADV_REMOVE) == 0;
+  }
   if (small) {
-    b->next = g_hdr->free_class[c];
-    g_hdr->free_class[c] = b;
+    Hold h(g_hdr->classes[c].lock);
+    b->next = g_hdr->classes[c].head;
+    g_hdr->classes[c].head = b;
   } else {
+    Hold h(g_hdr->lock);
+    if (punched) b->size |= kPunchedBit;
     b->next = g_hdr->free_large;
     g_hdr->free_large = b;
   }

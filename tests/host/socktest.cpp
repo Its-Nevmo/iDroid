@@ -8,9 +8,14 @@
 // return the urgent one, as XNU's does.
 //   scripts/test-host.sh
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
+#include <poll.h>
+#include <sys/eventfd.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <cstdarg>
@@ -18,11 +23,21 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <string>
 
 #include "../../kernel/gen/trap_names.inc"
+#include "../../kernel/commpage.h"
+#include "../../kernel/darwin.h"
+#include "../../kernel/identity.h"
 #include "../../kernel/path.h"
+#include "../../kernel/proc.h"
 #include "../../kernel/trap.h"
 #include "../../kernel/vm.h"
+
+static std::string test_root = "/";
+static uint32_t route_addr;  // the IPv4 source address, 0 when there is no route
+static int route_source = -1;
+static uint64_t mock_time = 1000;
 
 namespace idroid {
 char g_exe_path[1024] = "/data/local/tmp/idroid/socktest";
@@ -42,10 +57,10 @@ void logf(const char* fmt, ...) {
   abort();
 }
 namespace path {
-const char* root() { return "/"; }
+const char* root() { return test_root.c_str(); }
 const char* shm_dir() { return "/unused"; }
 size_t root_len() { return 1; }
-int resolve(const char* guest, bool, char* host_out, char*, const char*) {
+int resolve(const char* guest, bool, char* host_out, char*, const char*, bool) {
   snprintf(host_out, kMax, "%s", guest);
   return 0;
 }
@@ -54,6 +69,13 @@ namespace memobj {
 bool prepare_write(uint64_t, uint64_t) { return false; }
 }  // namespace memobj
 namespace kevent {
+bool watch_network(int fd) {
+  route_source = fd;
+  return true;
+}
+void wake_timers() {}
+void socket_waiting(int) {}
+void socket_ready(int) {}
 void socket_connecting(int) {}
 void fd_replaced(int) {}
 }  // namespace kevent
@@ -64,10 +86,53 @@ namespace torch {
 bool is_inherited_writable(int) { return false; }
 bool is_writable_fd(int) { return false; }
 }  // namespace torch
+namespace wifi {
+bool enabled() { return false; }
+int open_kev_socket() { return -1; }
+void on_fd_closed(int) {}
+}  // namespace wifi
+namespace commpage {
+uint64_t absolute_time() { return mock_time; }
+}  // namespace commpage
+namespace identity {
+bool ios() { return false; }
+}  // namespace identity
+namespace proc {
+Cred& cred() {
+  static Cred c{};
+  return c;
+}
+int32_t self_pid() { return 10; }
+uint64_t start_abstime_of(int32_t) { return 500; }
+int snapshot_net(NetSnapshot* out, int max_out) {
+  if (!out || max_out < 1) return 0;
+  NetSnapshot s{};
+  s.pid = 42;
+  s.uid = 501;
+  snprintf(s.comm, sizeof s.comm, "demo");
+  s.tcp_rx_bytes = 2048;
+  s.tcp_tx_bytes = 512;
+  s.tcp_rx_packets = 2;
+  s.tcp_tx_packets = 1;
+  out[0] = s;
+  return 1;
+}
+}  // namespace proc
 }  // namespace idroid
 
 namespace idroid::trap {
 bool net_call(int n, const uint64_t* a, Sys* out);
+uint32_t net_ipv4_source() { return route_addr; }
+bool copy_in(void* dst, uint64_t src, size_t n) {
+  if (!vm::range_in_guest(src, n)) return false;
+  memcpy(dst, reinterpret_cast<void*>(src), n);
+  return true;
+}
+bool copy_out(uint64_t dst, const void* src, size_t n) {
+  if (!vm::range_in_guest(dst, n)) return false;
+  memcpy(reinterpret_cast<void*>(dst), src, n);
+  return true;
+}
 }
 
 using namespace idroid;
@@ -124,9 +189,111 @@ static void darwin_in(size_t off, uint16_t port, uint32_t addr) {
   memcpy(p + 4, &addr, 4);
 }
 
+static bool readable(int fd, int ms = 0) {
+  pollfd p{fd, POLLIN, 0};
+  return poll(&p, 1, ms) == 1 && (p.revents & POLLIN);
+}
+
+// Publish the same rename as Android's NetworkLink. Stand in for epoll_main
+// by dispatching the actual inotify event; no guest NECP call is involved.
+static bool publish_route(bool up, uint32_t addr = 0x0a000001) {
+  std::string file = test_root + "/../network-v4";
+  std::string tmp = file + ".tmp";
+  int fd = open(tmp.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0600);
+  if (fd < 0) return false;
+  close(fd);
+  route_addr = up ? addr : 0;
+  if (rename(tmp.c_str(), file.c_str())) return false;
+  if (route_source < 0) return true;  // initial publication
+  if (!readable(route_source, 1000)) return false;
+  trap::necp_route_event();
+  return true;
+}
+
+static void necp_monitor() {
+  const char* tmp = getenv("TMPDIR");
+  if (!tmp || !*tmp) tmp = access("/data/local/tmp", W_OK) == 0 ? "/data/local/tmp" : "/tmp";
+  char dir[4096];
+  snprintf(dir, sizeof dir, "%s/idroid-necp-XXXXXX", tmp);
+  if (!mkdtemp(dir)) { check("NECP temporary directory", false); return; }
+  test_root = std::string(dir) + "/root";
+  check("NECP offline network", mkdir(test_root.c_str(), 0700) == 0 && publish_route(false));
+  const uint8_t params[] = {250, 4, 0, 0, 0, 0, 0, 0, 0};
+  memcpy(gmem + kData, params, sizeof params);
+  auto add = [](int fd) {
+    return !call(B_necp_client_action, {uint64_t(fd), 1, G(kAddr), 16, G(kData), 9}).err;
+  };
+  auto consume = [](int fd, bool up) {
+    // COPY_UPDATED_RESULT, wildcard. The first TLV holds the path flags.
+    memset(gmem + kPeer, 0, 16);
+    auto result = call(B_necp_client_action, {uint64_t(fd), 16, G(kPeer), 16, G(2048), 256});
+    return !result.err && result.v0 >= 9 && gmem[2048] == 7 && !!(gmem[2053] & 0x20) == up;
+  };
+  auto a = call(B_necp_open, {}), b = call(B_necp_open, {});
+  int first = int(a.v0), second = int(b.v0);
+  check("NECP clients on two descriptors", !a.err && !b.err && add(first) && add(first) && add(second));
+  check("NECP initial results drained", consume(first, false) && readable(first) &&
+        consume(first, false) && consume(second, false) && !readable(first) && !readable(second));
+  check("NECP idle monitors wake on reconnect", publish_route(true) && readable(first) && readable(second));
+  check("NECP all clients get the new route", consume(first, true) && readable(first) &&
+        consume(first, true) && consume(second, true) && !readable(first) && !readable(second));
+  check("NECP same route stays quiet", publish_route(true) && !readable(first) && !readable(second));
+  check("NECP a new source on the same route wakes clients",
+        publish_route(true, 0x0a000002) && readable(first) && readable(second));
+  check("NECP all clients get the route's new source", consume(first, true) && readable(first) &&
+        consume(first, true) && consume(second, true) && !readable(first) && !readable(second));
+  int alias = dup(first);
+  if (alias >= 0) trap::necp_duplicated(first, alias);
+  // A brief route loss stays up within the 15-second grace period, recovers quietly,
+  // and drops once the grace period expires.
+  route_addr = 0;
+  mock_time += 5 * commpage::kFrequency;
+  trap::necp_route_tick();
+  check("NECP transient route loss stays up", !readable(first) && !readable(second));
+  route_addr = 0x0a000002;
+  mock_time += 2 * commpage::kFrequency;
+  trap::necp_route_tick();
+  check("NECP transient route recovery stays quiet", !readable(first) && !readable(second));
+  // No rename: the panel has stopped with an old network-v4 file in place.
+  route_addr = 0;
+  mock_time += 15 * commpage::kFrequency;
+  trap::necp_route_tick();
+  check("NECP stale panel file", readable(first) && readable(second) && consume(second, false));
+  trap::necp_before_fork();
+  pid_t child = fork();
+  trap::necp_after_fork();
+  if (child == 0) {
+    trap::necp_reset(trap::NecpReset::Fork);
+    _exit(consume(alias, false) && consume(alias, false) && !readable(alias) ? 0 : 1);
+  }
+  int status = 0;
+  check("NECP child drains inherited alias", child > 0 && waitpid(child, &status, 0) == child &&
+        WIFEXITED(status) && WEXITSTATUS(status) == 0 && !readable(first) && !consume(first, false));
+  check("NECP parent wakes after child read", publish_route(true) && readable(first) &&
+        consume(first, true) && consume(first, true) && consume(second, true));
+  trap::net_fd_closed(first);
+  close(first);
+  int replacement = eventfd(0, EFD_NONBLOCK);
+  check("NECP closed number reused", alias >= 0 && replacement == first);
+  mock_time += 15 * commpage::kFrequency;
+  check("NECP disconnect reaches only live descriptors", publish_route(false) &&
+        !readable(replacement) && readable(alias) && readable(second) && consume(alias, false));
+  trap::net_fd_closed(alias);
+  trap::net_fd_closed(second);
+  close(alias);
+  close(second);
+  close(replacement);
+  check("NECP last close removes watch", fcntl(route_source, F_GETFD) == -1 && errno == EBADF);
+  unlink((std::string(dir) + "/network-v4").c_str());
+  rmdir(test_root.c_str());
+  rmdir(dir);
+  test_root = "/";
+}
+
 int main() {
   setvbuf(stdout, nullptr, _IONBF, 0);
   if (!guest_map()) return 1;
+  necp_monitor();
 
   // A listener on the loopback and one connection to it.
   trap::Sys r = call(B_socket, {2, SOCK_STREAM, 0});
@@ -165,6 +332,165 @@ int main() {
   close(server);
   close(client);
   close(listener);
+
+  // Verify Darwin socket options and batched sendmsg_x / recvmsg_x datagrams.
+  {
+    int u = static_cast<int>(call(B_socket, {2, SOCK_DGRAM, 0}).v0);
+    darwin_in(kAddr, 0, htonl(INADDR_LOOPBACK));
+    r = call(B_bind, {static_cast<uint64_t>(u), G(kAddr), 16});
+    *P<uint32_t>(kLen) = 16;
+    call(B_getsockname, {static_cast<uint64_t>(u), G(kAddr), G(kLen)});
+    check("UDP socket for batch/sockopt", u >= 0 && r.err == 0);
+
+    // Mapped IP_TTL, advisory IP_BOUND_IF, and unknown option rejection.
+    int ttl = 42, got = 0;
+    *P<int>(kData) = ttl;
+    r = call(B_setsockopt, {static_cast<uint64_t>(u), IPPROTO_IP, 4 /*IP_TTL*/, G(kData), sizeof(int)});
+    *P<uint32_t>(kLen) = sizeof(int);
+    auto r2 = call(B_getsockopt, {static_cast<uint64_t>(u), IPPROTO_IP, 4 /*IP_TTL*/, G(kData + 16), G(kLen)});
+    got = *P<int>(kData + 16);
+    check("IP_TTL round trip", r.err == 0 && r2.err == 0 && got == ttl);
+
+    *P<int>(kData) = 4;
+    r = call(B_setsockopt, {static_cast<uint64_t>(u), IPPROTO_IP, 25 /*IP_BOUND_IF*/, G(kData), sizeof(int)});
+    *P<uint32_t>(kLen) = sizeof(int);
+    r2 = call(B_getsockopt, {static_cast<uint64_t>(u), IPPROTO_IP, 25 /*IP_BOUND_IF*/, G(kData + 16), G(kLen)});
+    check("advisory IP_BOUND_IF", r.err == 0 && r2.err == 0 && *P<int>(kData + 16) == 0);
+
+    r = call(B_setsockopt, {static_cast<uint64_t>(u), IPPROTO_IP, 0x7f, G(kData), sizeof(int)});
+    *P<uint32_t>(kLen) = sizeof(int);
+    r2 = call(B_getsockopt, {static_cast<uint64_t>(u), IPPROTO_IP, 0x7f, G(kData + 16), G(kLen)});
+    check("unknown sockopt refused", r.err == darwin::ENOPROTOOPT_ && r2.err == darwin::ENOPROTOOPT_);
+
+    // sendmsg_x sends 2 datagrams; recvmsg_x with 3 slots receives 2 without blocking on the 3rd.
+    struct MsghdrX {
+      uint64_t name;
+      uint32_t name_len, pad0;
+      uint64_t iov;
+      int32_t count, pad1;
+      uint64_t control;
+      uint32_t control_len, flags;
+      uint64_t datalen;
+    };
+    static_assert(sizeof(MsghdrX) == 56);
+    memcpy(gmem + 4096, "hello", 5);
+    memcpy(gmem + 4112, "world!", 6);
+    auto* siov = P<iovec>(4200);
+    siov[0] = {gmem + 4096, 5};
+    siov[1] = {gmem + 4112, 6};
+    auto* smsg = P<MsghdrX>(4400);
+    memset(smsg, 0, 2 * sizeof(MsghdrX));
+    for (int i = 0; i < 2; ++i) {
+      smsg[i].name = G(kAddr);
+      smsg[i].name_len = 16;
+      smsg[i].iov = G(4200 + i * sizeof(iovec));
+      smsg[i].count = 1;
+    }
+    r = call(B_sendmsg_x, {static_cast<uint64_t>(u), G(4400), 2, 0});
+    check("sendmsg_x batch of 2", r.err == 0 && r.v0 == 2 && smsg[0].datalen == 5 && smsg[1].datalen == 6);
+
+    memset(gmem + 4608, 0, 64);
+    auto* riov = P<iovec>(4736);
+    for (int i = 0; i < 3; ++i) riov[i] = {gmem + 4608 + i * 16, 16};
+    auto* rmsg = P<MsghdrX>(4864);
+    memset(rmsg, 0, 3 * sizeof(MsghdrX));
+    for (int i = 0; i < 3; ++i) {
+      rmsg[i].iov = G(4736 + i * sizeof(iovec));
+      rmsg[i].count = 1;
+    }
+    r = call(B_recvmsg_x, {static_cast<uint64_t>(u), G(4864), 3, 0});
+    check("recvmsg_x partial batch of 2/3",
+          r.err == 0 && r.v0 == 2 && rmsg[0].datalen == 5 && rmsg[1].datalen == 6 &&
+          memcmp(gmem + 4608, "hello", 5) == 0 && memcmp(gmem + 4624, "world!", 6) == 0);
+    close(u);
+  }
+
+  // Verify ntstat control socket subscription, REM_SRC suppression, and Exec peer cleanup.
+  {
+    r = call(B_socket, {32 /*PF_SYSTEM*/, SOCK_DGRAM, 2 /*SYSPROTO_CONTROL*/});
+    int ctl = static_cast<int>(r.v0);
+    check("socket(PF_SYSTEM, SYSPROTO_CONTROL)", r.err == 0 && ctl >= 0);
+    // sockaddr_ctl: len=32, family=32, ss_sysaddr=2, sc_id=2 (com.apple.network.statistics)
+    uint8_t sctl[32] = {};
+    sctl[0] = 32;
+    sctl[1] = 32;
+    uint16_t sysaddr = 2;
+    uint32_t sc_id = 2;
+    memcpy(sctl + 2, &sysaddr, 2);
+    memcpy(sctl + 4, &sc_id, 4);
+    memcpy(gmem + kAddr, sctl, sizeof sctl);
+    r = call(B_connect, {static_cast<uint64_t>(ctl), G(kAddr), sizeof sctl});
+    check("connect(ntstat)", r.err == 0);
+
+    // ADD_ALL_SRCS for TCP (provider 2), context=1
+    uint8_t add_req[40] = {};
+    uint64_t ctx = 1;
+    uint32_t mtype = 1002;
+    uint16_t mlen = 40;
+    uint32_t prov = 2;
+    memcpy(add_req + 0, &ctx, 8);
+    memcpy(add_req + 8, &mtype, 4);
+    memcpy(add_req + 12, &mlen, 2);
+    memcpy(add_req + 32, &prov, 4);
+    memcpy(gmem + kData, add_req, sizeof add_req);
+    r = call(B_sendto, {static_cast<uint64_t>(ctl), G(kData), sizeof add_req, 0, 0, 0});
+    check("ntstat ADD_ALL_SRCS", r.err == 0 && r.v0 == sizeof add_req);
+
+    uint8_t pkt[1024] = {};
+    ssize_t n1 = recv(ctl, pkt, sizeof pkt, MSG_DONTWAIT);
+    uint32_t t1 = 0;
+    uint64_t srcref = 0;
+    if (n1 >= 32) {
+      memcpy(&t1, pkt + 8, 4);
+      memcpy(&srcref, pkt + 16, 8);
+    }
+    check("ntstat emits SRC_ADDED for pid 42", n1 == 32 && t1 == 10001 && srcref == ((2ull << 32) | 42u));
+    ssize_t n2 = recv(ctl, pkt, sizeof pkt, MSG_DONTWAIT);
+    uint32_t t2 = 0;
+    if (n2 >= 16) memcpy(&t2, pkt + 8, 4);
+    check("ntstat emits SUCCESS after ADD_ALL_SRCS", n2 == 16 && t2 == 0);
+
+    // REM_SRC must keep the source suppressed on subsequent GET_UPDATE(ALL).
+    uint8_t rem_req[24] = {};
+    ctx = 2;
+    mtype = 1003;
+    mlen = 24;
+    memcpy(rem_req + 0, &ctx, 8);
+    memcpy(rem_req + 8, &mtype, 4);
+    memcpy(rem_req + 12, &mlen, 2);
+    memcpy(rem_req + 16, &srcref, 8);
+    memcpy(gmem + kData, rem_req, sizeof rem_req);
+    r = call(B_sendto, {static_cast<uint64_t>(ctl), G(kData), sizeof rem_req, 0, 0, 0});
+    check("ntstat REM_SRC", r.err == 0);
+    // Drain SRC_REMOVED + SUCCESS.
+    recv(ctl, pkt, sizeof pkt, MSG_DONTWAIT);
+    recv(ctl, pkt, sizeof pkt, MSG_DONTWAIT);
+
+    uint8_t upd_req[24] = {};
+    ctx = 3;
+    mtype = 1007;  // GET_UPDATE
+    mlen = 24;
+    uint64_t all_ref = ~0ull;
+    memcpy(upd_req + 0, &ctx, 8);
+    memcpy(upd_req + 8, &mtype, 4);
+    memcpy(upd_req + 12, &mlen, 2);
+    memcpy(upd_req + 16, &all_ref, 8);
+    memcpy(gmem + kData, upd_req, sizeof upd_req);
+    r = call(B_sendto, {static_cast<uint64_t>(ctl), G(kData), sizeof upd_req, 0, 0, 0});
+    check("ntstat GET_UPDATE after REM_SRC", r.err == 0);
+    ssize_t n3 = recv(ctl, pkt, sizeof pkt, MSG_DONTWAIT);
+    uint32_t t3 = 0;
+    if (n3 >= 16) memcpy(&t3, pkt + 8, 4);
+    check("REM_SRC suppresses re-announcement on GET_UPDATE", n3 == 16 && t3 == 0);
+
+    // Exec reset must close the kernel peer end so a send to it fails with ECONNREFUSED.
+    trap::necp_reset(trap::NecpReset::Exec);
+    errno = 0;
+    ssize_t s4 = send(ctl, "x", 1, MSG_DONTWAIT | MSG_NOSIGNAL);
+    check("Exec closes ntstat peer", s4 < 0 && errno == ECONNREFUSED);
+    close(ctl);
+  }
+
   if (failures) {
     fprintf(stderr, "socktest: %d failed\n", failures);
     return 1;

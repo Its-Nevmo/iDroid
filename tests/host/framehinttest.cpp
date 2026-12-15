@@ -21,13 +21,22 @@ namespace {
 // What the test's hint service is: its cap, the sessions it takes, and this process's threads.
 struct Fake {
   std::vector<int32_t> threads;
-  std::vector<int32_t> workers;  // the library's threads among them
+  std::vector<int32_t> workers;  // the library's background threads among them
+  std::vector<int32_t> window;   // the library's window thread among them
+  std::vector<int32_t> frame;    // the core translation/display threads among them
+  std::vector<int32_t> vgpu;     // the frame-critical vGPU control/queue/lane/surface threads
   int32_t self = 0;
   int64_t now = 0;
   int cap = 0;                                        // 0: no advertised limit
   size_t refuse_above = static_cast<size_t>(-1);      // sessions over more threads are refused
   int creates = 0, sets = 0, closes = 0, scans = 0;
   std::vector<int64_t> targets, reports;
+  struct WorkloadIncrease {
+    bool cpu;
+    bool gpu;
+    std::string name;
+  };
+  std::vector<WorkloadIncrease> workload_increases;
   std::vector<size_t> asked;                        // each session's threads, as asked for
   std::vector<std::vector<int32_t>> made;           // each create attempt
   std::vector<std::vector<int32_t>> set_to;         // each setThreads'
@@ -39,10 +48,16 @@ Fake* g;
 std::vector<int32_t> seam_threads() { ++g->scans; return g->threads; }
 int64_t seam_now() { return g->now; }
 int32_t seam_self() { return g->self; }
-bool seam_library_thread(int32_t tid) {
+FrameHint::ThreadKind seam_thread_kind(int32_t tid) {
+  for (int32_t window : g->window)
+    if (window == tid) return FrameHint::ThreadKind::kWindow;
+  for (int32_t frame : g->frame)
+    if (frame == tid) return FrameHint::ThreadKind::kFrame;
+  for (int32_t vgpu : g->vgpu)
+    if (vgpu == tid) return FrameHint::ThreadKind::kVgpu;
   for (int32_t worker : g->workers)
-    if (worker == tid) return true;
-  return false;
+    if (worker == tid) return FrameHint::ThreadKind::kLibrary;
+  return FrameHint::ThreadKind::kHost;
 }
 void* seam_create(void*, const int32_t* tids, size_t size, int64_t) {
   ++g->creates;
@@ -59,6 +74,10 @@ int seam_set_threads(void*, const pid_t* tids, size_t size) {
   return size > g->refuse_above ? -1 : 0;
 }
 int seam_max_threads(void*) { return g->cap; }
+int seam_notify_workload_increase(void*, bool cpu, bool gpu, const char* name) {
+  g->workload_increases.push_back({cpu, gpu, name ? name : ""});
+  return 0;
+}
 
 void seam_say(const char* fmt, ...) {
   char line[512];
@@ -74,13 +93,14 @@ FrameHint::Seams test_seams() {
   seams.threads = seam_threads;
   seams.now = seam_now;
   seams.self = seam_self;
-  seams.library_thread = seam_library_thread;
+  seams.thread_kind = seam_thread_kind;
   seams.create = seam_create;
   seams.update_target = seam_update_target;
   seams.report = seam_report;
   seams.close = seam_close;
   seams.set_threads = seam_set_threads;
   seams.max_threads = seam_max_threads;
+  seams.notify_workload_increase = seam_notify_workload_increase;
   return seams;
 }
 
@@ -131,10 +151,29 @@ void test_cap_after_refusal() {
   for (int32_t tid = 101; tid <= 146; ++tid) fake.threads.push_back(tid);
   FrameHint hint(seam_say, test_seams(), &fake);
   second(hint);
-  check(fake.asked == std::vector<size_t>({46, 5}), "try the advertised five after all 46 were refused");
+  check(fake.asked == std::vector<size_t>({32, 5}),
+        "try the advertised five after 32 of the 46 were refused");
   check(fake.made.size() == 2 && fake.made[1].size() == 5 && fake.made[1][0] == 130,
         "and takes the thread reporting the frame first");
   check(logged("refused") == 0, "no final refusal");
+}
+
+void test_thread_cap() {
+  Fake fake;
+  g = &fake;
+  fake.self = 130;
+  for (int32_t tid = 101; tid <= 145; ++tid) fake.threads.push_back(tid);  // 45 threads, none refused
+  FrameHint hint(seam_say, test_seams(), &fake);
+  second(hint);
+  check(fake.asked == std::vector<size_t>({32}), "never more than 32 ids are handed over");
+  check(fake.made[0].size() == 32 && fake.made[0][0] == 130 && fake.made[0].back() == 132,
+        "over the cap, the preferred threads truncated: the reporter's first, then the host's in order");
+  check(logged("takes 32 of the 45 threads") == 1, "one line for the truncated session");
+  for (int32_t tid = 146; tid <= 150; ++tid) fake.threads.push_back(tid);
+  second(hint);
+  second(hint);
+  check(fake.sets == 1 && fake.set_to[0].size() == 32,
+        "a grown set is still capped at 32 through setThreads");
 }
 
 void test_refused_then_smaller() {
@@ -230,16 +269,88 @@ void test_recreate_without_set_threads() {
         "without setThreads, recreate with the new full set");
 }
 
+void test_frame_threads_prioritized() {
+  Fake fake;
+  g = &fake;
+  fake.self = 950;
+  fake.cap = 5;
+  fake.refuse_above = 5;
+  fake.workers = {901, 902, 903, 904};  // the library's background (compile) threads
+  fake.window = {915};                  // reims-vgpu.wind, last in TID order
+  fake.frame = {911, 912, 913, 914};    // m2v-submit, m2v-complete, gpu-service, display-link
+  fake.vgpu = {50, 51, 52};             // early-TID rvg-control, rvg-queue-, rvg-lane- threads
+  fake.threads = {50, 51, 52, 950, 901, 911, 101, 902, 912, 102, 903, 913, 103, 904, 914, 104, 105, 915, 106};
+  FrameHint hint(seam_say, test_seams(), &fake);
+  second(hint);
+  check(fake.asked == std::vector<size_t>({19, 5}), "a capped hint session falls back to five threads");
+  check(fake.made.size() == 2 &&
+            fake.made[1] == std::vector<int32_t>({950, 915, 911, 912, 913}),
+        "the window thread is taken ahead of core frame threads, and early vGPU threads do not displace kFrame");
+}
+
+void test_vgpu_threads_above_host_and_workers() {
+  Fake fake;
+  g = &fake;
+  fake.self = 950;
+  fake.cap = 6;
+  fake.refuse_above = 6;
+  fake.workers = {901, 902};
+  fake.window = {915};
+  fake.frame = {911, 912};
+  fake.vgpu = {801, 802, 803};
+  fake.threads = {101, 102, 801, 802, 803, 901, 902, 911, 912, 915, 950};
+  FrameHint hint(seam_say, test_seams(), &fake);
+  second(hint);
+  check(fake.made.size() == 2 &&
+            fake.made[1] == std::vector<int32_t>({950, 915, 911, 912, 801, 802}),
+        "kVgpu threads sit below kFrame and ahead of host and background library threads");
+}
+
+void test_workload_increase_on_idle_resume() {
+  Fake fake;
+  g = &fake;
+  fake.threads = {101, 102};
+  FrameHint hint(seam_say, test_seams(), &fake);
+  hint.report(4000000, 8000000);
+  fake.now += 250000000;
+  hint.report(4000000, 8000000);
+  check(fake.workload_increases.empty(), "no workload increase notification at or under idle gap threshold");
+  fake.now += 250000001;
+  hint.report(3000000, 8000000);
+  check(fake.workload_increases.size() == 1 && fake.workload_increases[0].cpu &&
+            fake.workload_increases[0].gpu,
+        "idle resume notifies CPU and GPU workload increase");
+  fake.now += 10000000;
+  hint.report(3000000, 8000000);
+  check(fake.workload_increases.size() == 1, "active follow-up frames do not repeat workload increase");
+
+  Fake legacy;
+  g = &legacy;
+  legacy.threads = {101, 102};
+  auto seams = test_seams();
+  seams.notify_workload_increase = nullptr;
+  FrameHint legacy_hint(seam_say, seams, &legacy);
+  legacy_hint.report(4000000, 8000000);
+  legacy.now += 250000001;
+  legacy_hint.report(3000000, 8000000);
+  check(legacy.reports == std::vector<int64_t>({4000000, 12000000}),
+        "without API 36 workload increase, idle resume still keeps boosted duration fallback");
+}
+
 }  // namespace
 
 int main() {
   test_frame_policy();
+  test_thread_cap();
   test_cap_after_refusal();
   test_refused_then_smaller();
   test_no_retry_while_threads_stand();
   test_all_refused_is_not_retried();
   test_growth_after_a_session();
   test_recreate_without_set_threads();
+  test_frame_threads_prioritized();
+  test_workload_increase_on_idle_resume();
+  test_vgpu_threads_above_host_and_workers();
   if (failures) {
     fprintf(stderr, "%d failed\n", failures);
     return 1;
