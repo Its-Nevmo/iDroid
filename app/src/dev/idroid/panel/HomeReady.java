@@ -3,7 +3,6 @@
 package dev.idroid.panel;
 
 import android.content.Context;
-import android.os.FileObserver;
 
 import java.io.File;
 
@@ -35,9 +34,12 @@ final class HomeReady {
 
     private final File dir;
     private final PanelView panel;
+    private final DirWatch.Listener watcher = name -> {
+        if (NAME.equals(name)) check();
+    };
+    private boolean watching;
     private final GuestShare share;
     private final Runnable onHomeReady;
-    private FileObserver observer;
     private long lastNotifiedStamp = -1L;
 
     HomeReady(Context c, PanelView panel, GuestShare share) {
@@ -52,28 +54,21 @@ final class HomeReady {
     }
 
     /** Tells the panel now, and when the file comes. */
-    @SuppressWarnings("deprecation")  // FileObserver(File, int) is Android 10's
     synchronized void start() {
-        stop();
         dir.mkdirs();
-        observer = new FileObserver(dir.getPath(), FileObserver.MOVED_TO | FileObserver.CLOSE_WRITE | FileObserver.CREATE) {
-            @Override
-            public void onEvent(int event, String path) {
-                if (NAME.equals(path)) check();
-            }
-        };
-        observer.startWatching();
+        if (!watching) DirWatch.add(dir, watcher);  // the directory's one watch (DirWatch)
+        watching = true;
         check();
     }
 
     synchronized void stop() {
+        if (watching) DirWatch.remove(dir, watcher);
+        watching = false;
         share.stop();
-        if (observer != null) observer.stopWatching();
-        observer = null;
     }
 
     private synchronized void check() {
-        if (observer == null) return;
+        if (!watching) return;
         File f = new File(dir, NAME);
         boolean ready = f.exists();
         long stamp = ready ? f.lastModified() : 0L;

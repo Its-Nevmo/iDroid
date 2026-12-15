@@ -313,6 +313,7 @@ final class Kernel {
      * never takes the old one's last moments for the new one running.
      */
     static synchronized void switchTo(Context c, Device d) {
+        Notifications.stop();  // its bridge watches the old device's files
         BackgroundService.stop();
         if (!d.ios()) WifiLink.stop();
         ExitReport.finish();
@@ -327,6 +328,7 @@ final class Kernel {
         while (panelAnswers(c) && android.os.SystemClock.uptimeMillis() < deadline)
             android.os.SystemClock.sleep(50);
         Device.select(c, d);
+        Alarms.schedule(c);  // the new device's alarms, none for one without them
     }
 
     static synchronized void offline(Context c) throws IOException {
@@ -737,6 +739,16 @@ final class Kernel {
      * take a slow system for a gone one and end it. A listener whose queue is full answers too.
      * Not on the main thread.
      */
+    /**
+     * Whether iOS runs, started by this app process or an earlier one. Not on the main thread:
+     * it may ask the panel's link.
+     */
+    static boolean running(Context c) {
+        Process p = process;
+        if (p != null) return p.isAlive();
+        return panelAnswers(c);
+    }
+
     private static boolean panelAnswers(Context c) {
         File path = PanelLink.socketPath(c);
         if (!path.exists()) return false;

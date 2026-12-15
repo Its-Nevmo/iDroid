@@ -48,6 +48,9 @@ public final class MainActivity extends Activity {
     private GuestQuickActions quickActions;
     private PerformanceOverlay performance;
     private HomeReady homeReady;
+    /** The host bridges in iOS's userland (guest/hostd); features register their files on it. */
+    private HostBridge host;
+    private boolean askedNotifications;  // asked once: a refusal is not asked again by this activity
     private OrientationLockSync orientationLock;
     private int appliedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
     private DisplayManager displayManager;
@@ -226,6 +229,10 @@ public final class MainActivity extends Activity {
             homeReady = new HomeReady(this, panel, new GuestShare(this, device.home(this)), () -> {
                 if (orientationLock != null) orientationLock.onHomeReady();
             });
+        }
+        if (device.ios()) {  // idroid-hostd is built for iOS (GuestFiles)
+            host = new HostBridge(this);
+            host.on(Brightness.FILE, new Brightness(this));  // iOS's brightness slider is this screen's
         }
         android.widget.FrameLayout root = new android.widget.FrameLayout(this);
         android.view.View content;
@@ -834,7 +841,17 @@ public final class MainActivity extends Activity {
         if (Device.current(this).ios()) LocationLink.start(this);  // while iDroid is in front (where the permission is granted)
         // What iOS puts in On My iPhone > Send to Android, in Download/iOS.
         if (Device.current(this).ios()) SendToAndroid.start(this);
+        if (host != null) {
+            host.start();
+            Notifications.start(this, true);  // iOS's notifications go to the shade while it is not shown
+            if (!Notifications.permitted(this) && !askedNotifications) {
+                askedNotifications = true;
+                requestPermissions(new String[] {android.Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATIONS_REQUEST);
+            }
+        }
     }
+
+    private static final int NOTIFICATIONS_REQUEST = 72;
 
     /**
      * The phone's ringer mode, as iOS's ring/silent switch: silent or vibrate is the switch at
@@ -1003,6 +1020,8 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onStop() {
+        if (host != null) host.stop();
+        Notifications.shown(false);
         if (mic != null) { mic.focus(false); mic = null; }
         View decor = getWindow().peekDecorView();
         if (decor != null) decor.removeCallbacks(releaseKeysIfUnfocused);
